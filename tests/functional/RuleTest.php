@@ -1278,6 +1278,61 @@ class RuleTest extends DbTestCase
         $this->assertTrue($own_rule->getFromDB($own_rule->getID()));
         $this->assertSame('Renamed', $own_rule->fields['name']);
     }
+
+    public function testGetCollectionDatasBatchesQueriesAndCachesEmptyCollections(): void
+    {
+        for ($i = 1; $i <= 3; $i++) {
+            $builder = new RuleBuilder("Batch rule {$i}", RuleTicket::class);
+            $builder->setEntity($this->getTestRootEntity(true))
+                ->addCriteria('name', Rule::PATTERN_CONTAIN, "needle{$i}")
+                ->addAction('assign', 'urgency', 4);
+            $this->createRule($builder);
+        }
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        $count_rule_queries = static function (int $offset): int {
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $offset
+            );
+            $matched = array_filter(
+                $queries,
+                static function (array $q): bool {
+                    $sql = $q['raw_query'] ?? $q['query'] ?? '';
+                    return str_contains($sql, 'glpi_rules')
+                        || str_contains($sql, 'glpi_rulecriterias')
+                        || str_contains($sql, 'glpi_ruleactions');
+                }
+            );
+            return count($matched);
+        };
+
+        try {
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $collection = new RuleTicketCollection($this->getTestRootEntity(true));
+            $collection->getCollectionDatas(1, 1);
+
+            $this->assertGreaterThanOrEqual(3, count($collection->RuleList->list));
+            $this->assertSame(3, $count_rule_queries($before));
+
+            // Empty collection must be cached on first call (0 queries on second call).
+            $before_empty = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $empty_collection = new MyRuleTestCollection();
+            $empty_collection->getCollectionDatas(1, 1);
+            $this->assertSame(1, $count_rule_queries($before_empty));
+            $this->assertSame([], $empty_collection->RuleList->list);
+
+            $empty_collection->getCollectionDatas(1, 1);
+            $this->assertSame(1, $count_rule_queries($before_empty));
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
 }
 
 // @codingStandardsIgnoreStart
