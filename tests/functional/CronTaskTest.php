@@ -600,4 +600,31 @@ class CronTaskTest extends DbTestCase
             $this->assertSame($expected->getID(), (int) $data['data']['rows'][0]['raw']['ITEM_CronTask_2']);
         }
     }
+
+    public function testLaunchBreaksWhenNoTaskNeedsToRun(): void
+    {
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+
+        try {
+            $launched = CronTask::launch(CronTask::MODE_EXTERNAL, 5, 'nonexistent_cron_task_xyz');
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before
+            );
+            $need_to_run_queries = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'ISPLUGIN')
+            );
+            $this->assertSame('', $launched);
+            $this->assertCount(1, $need_to_run_queries);
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
 }
