@@ -1800,15 +1800,9 @@ class CommonDBTM extends CommonGLPI
                             $this->addMessageOnUpdateAction();
                             Plugin::doHook(Hooks::ITEM_UPDATE, $this);
 
-                            //Fill forward_entity_to array with itemtypes coming from plugins
-                            if (isset(self::$plugins_forward_entity[static::class])) {
-                                foreach (self::$plugins_forward_entity[static::class] as $itemtype) {
-                                    static::$forward_entity_to[] = $itemtype;
-                                }
-                            }
                             // forward entity information if needed
                             if (
-                                count(static::$forward_entity_to)
+                                count(static::getForwardEntityTo())
                                 && (in_array("entities_id", $this->updates)
                                 || in_array("is_recursive", $this->updates))
                             ) {
@@ -1961,8 +1955,9 @@ class CommonDBTM extends CommonGLPI
             return;
         }
 
-        if (count(static::$forward_entity_to)) {
-            foreach (static::$forward_entity_to as $type) {
+        $forward_entity_to = static::getForwardEntityTo();
+        if (count($forward_entity_to)) {
+            foreach ($forward_entity_to as $type) {
                 $item  = getItemForItemtype($type);
                 $query = [
                     'SELECT' => ['id'],
@@ -5508,6 +5503,19 @@ class CommonDBTM extends CommonGLPI
         ];
 
         TemplateRenderer::getInstance()->display('pages/assets/template_list.html.twig', $twig_params);
+    }
+
+    /**
+     * Get deduplicated list of itemtypes to which entity/recursivity updates are forwarded.
+     *
+     * @return list<class-string<CommonDBTM>>
+     */
+    private static function getForwardEntityTo(): array
+    {
+        return array_values(array_unique(array_merge(
+            static::$forward_entity_to,
+            self::$plugins_forward_entity[static::class] ?? []
+        )));
     }
 
     /**
