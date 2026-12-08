@@ -147,6 +147,11 @@ class Plugin extends CommonDBTM
     public static string $rightname = 'config';
 
     /**
+     * Indicates whether plugins have been booted.
+     */
+    private static bool $plugins_booted = false;
+
+    /**
      * Indicates whether plugins have been initialized.
      *
      */
@@ -337,6 +342,7 @@ class Plugin extends CommonDBTM
             throw new RuntimeException('Booting plugins is forbidden when plugins execution is suspended.');
         }
 
+        self::$plugins_booted = false;
         self::$booted_plugins = [];
         self::$activated_plugins = [];
         self::$autoloaded_plugins = [];
@@ -384,6 +390,8 @@ class Plugin extends CommonDBTM
                 break; // priority to first found, do not boot the plugin again from another base dir
             }
         }
+
+        self::$plugins_booted = true;
     }
 
     /**
@@ -427,10 +435,10 @@ class Plugin extends CommonDBTM
             Plugin::load($plugin_key);
             Profiler::getInstance()->stop("{$plugin_key}:init");
         }
+        self::$plugins_initialized = true;
+
         // For plugins which require action after all plugin init
         Plugin::doHook(Hooks::POST_INIT);
-
-        self::$plugins_initialized = true;
     }
 
 
@@ -1372,6 +1380,9 @@ class Plugin extends CommonDBTM
                 $this->update(['id'    => $ID,
                     'state' => self::ACTIVATED,
                 ]);
+                if (!in_array($this->fields['directory'], self::$activated_plugins, true)) {
+                    self::$activated_plugins[] = $this->fields['directory'];
+                }
 
                 $this->resetHookableCacheEntries($this->fields['directory']);
 
@@ -1557,8 +1568,8 @@ class Plugin extends CommonDBTM
      */
     public function isActivated($directory)
     {
-        if (!self::$plugins_initialized) {
-            // `$activated_plugins` content will not be reliable until plugins have been initialized.
+        if (!self::$plugins_booted && !self::$plugins_initialized) {
+            // `$activated_plugins` content will not be reliable until plugins have been booted or initialized.
             // In this case, plugins states have to be fetched from DB.
             $self = new self();
             return $self->getFromDBbyDir($directory)
