@@ -63,6 +63,8 @@ use Item_Devices;
 use Item_DeviceSimcard;
 use Laminas\I18n\Translator\Translator;
 use Log;
+use NotificationEvent;
+use NotificationTarget;
 use Monolog\Level;
 use Monolog\Logger;
 use Monolog\LogRecord;
@@ -550,6 +552,8 @@ class GLPITestCase extends TestCase
         SearchOption::clearSearchOptionCache();
         Dropdown::resetItemtypesStaticCache();
         Session::clearEntitiesCountCache();
+        NotificationTarget::resetTargetCache();
+        NotificationEvent::resetEventsCache();
 
         // Reboot assets definitions
         AssetDefinitionManager::unsetInstance();
