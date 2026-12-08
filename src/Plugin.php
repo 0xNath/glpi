@@ -200,6 +200,13 @@ class Plugin extends CommonDBTM
     private static array $loaded_plugins = [];
 
     /**
+     * Loaded translation domains indexed by language then plugin key.
+     *
+     * @var array<string, array<string, true>>
+     */
+    private static array $loaded_translation_domains = [];
+
+    /**
      * Indicates whether the plugins execution is forced.
      */
     private static bool $force_plugins_execution = false;
@@ -360,6 +367,7 @@ class Plugin extends CommonDBTM
         self::$activated_plugins = [];
         self::$autoloaded_plugins = [];
         self::$loaded_plugins = [];
+        self::$loaded_translation_domains = [];
 
         if (self::$bootable_plugins_cache !== null) {
             $plugins = self::$bootable_plugins_cache;
@@ -557,6 +565,10 @@ class Plugin extends CommonDBTM
             unset(self::$loaded_plugins[$key]);
         }
 
+        foreach (self::$loaded_translation_domains as $lang => $domains) {
+            unset(self::$loaded_translation_domains[$lang][$plugin_key]);
+        }
+
         // reset menu
         if (isset($_SESSION['glpimenu'])) {
             unset($_SESSION['glpimenu']);
@@ -629,6 +641,7 @@ class Plugin extends CommonDBTM
             }
         }
 
+        $has_translations = false;
         if ($mofile !== false) {
             $TRANSLATE->addTranslationFile(
                 'gettext',
@@ -636,6 +649,7 @@ class Plugin extends CommonDBTM
                 $plugin_key,
                 $coretrytoload
             );
+            $has_translations = true;
         }
 
         $plugin_folders = is_dir(GLPI_LOCAL_I18N_DIR) ? scandir(GLPI_LOCAL_I18N_DIR) : [];
@@ -658,13 +672,27 @@ class Plugin extends CommonDBTM
             // Load local PHP file if it exists
             if (file_exists($phpfile)) {
                 $TRANSLATE->addTranslationFile('phparray', $phpfile, $plugin_key, $coretrytoload);
+                $has_translations = true;
             }
 
             // Load local MO file if it exists -- keep last so it gets precedence
             if (file_exists($mofile)) {
                 $TRANSLATE->addTranslationFile('gettext', $mofile, $plugin_key, $coretrytoload);
+                $has_translations = true;
             }
         }
+
+        if ($has_translations) {
+            self::$loaded_translation_domains[$coretrytoload][$plugin_key] = true;
+        }
+    }
+
+    /**
+     * Check whether translation files have been loaded for a plugin and language.
+     */
+    public static function hasLoadedTranslations(string $plugin_key, string $lang): bool
+    {
+        return isset(self::$loaded_translation_domains[$lang][$plugin_key]);
     }
 
     /**
