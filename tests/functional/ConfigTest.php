@@ -989,4 +989,46 @@ class ConfigTest extends DbTestCase
         ]);
         $this->assertEquals('https://example.org/logout/', $CFG_GLPI['ssologout_url']);
     }
+
+    public function testConfigurationValuesCache(): void
+    {
+        Config::setConfigurationValues('plugin:cachetest', [
+            'foo'   => 'bar',
+            'empty' => null,
+        ]);
+        $this->assertTrue(Config::loadLegacyConfiguration());
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = Session::DEBUG_MODE;
+        $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+
+        try {
+            $this->assertSame(['foo' => 'bar', 'empty' => null], Config::getConfigurationValues('plugin:cachetest'));
+            $this->assertSame(['empty' => null], Config::getConfigurationValues('plugin:cachetest', ['empty']));
+            $this->assertSame([], Config::getConfigurationValues('plugin:doesnotexist'));
+            $this->assertArrayHasKey('version', Config::getConfigurationValues('core', ['version']));
+
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before
+            );
+            $config_queries = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_configs')
+            );
+            $this->assertCount(0, $config_queries);
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+
+        Config::setConfigurationValues('plugin:cachetest', ['foo' => 'baz']);
+        $this->assertSame('baz', Config::getConfigurationValue('plugin:cachetest', 'foo'));
+
+        Config::deleteConfigurationValues('plugin:cachetest', ['foo']);
+        $this->assertNull(Config::getConfigurationValue('plugin:cachetest', 'foo'));
+    }
 }

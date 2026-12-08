@@ -2035,6 +2035,7 @@ class Toolbox
                 ]
             );
         }
+        Config::clearConfigurationCache('core');
         $progress_indicator?->advance($default_lang_weight);
 
         if (GLPI_SYSTEM_CRON) {
