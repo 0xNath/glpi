@@ -860,7 +860,6 @@ class Profile extends CommonDBTM implements LinkableToTilesInterface
     public function post_getEmpty()
     {
         $this->fields["interface"] = "helpdesk";
-        ProfileRight::cleanAllPossibleRights();
         $this->fields = array_merge($this->fields, ProfileRight::getAllPossibleRights());
     }
 
@@ -3693,6 +3692,21 @@ class Profile extends CommonDBTM implements LinkableToTilesInterface
 
         // To be completed before display to avoid non available rights in DB
         $availablerights = ProfileRight::getAllPossibleRights();
+        $missing_rights = [];
+        foreach ($rights as $info) {
+            if (
+                is_array($info)
+                && ((!empty($info['itemtype'])) || (!empty($info['rights'])))
+                && (!empty($info['label']))
+                && (!empty($info['field']))
+                && !isset($availablerights[$info['field']])
+            ) {
+                $missing_rights[$info['field']] = $info['field'];
+            }
+        }
+        if ($missing_rights !== []) {
+            ProfileRight::addProfileRights(array_values($missing_rights));
+        }
 
         $column_labels = [];
         $columns       = [];
@@ -3709,11 +3723,6 @@ class Profile extends CommonDBTM implements LinkableToTilesInterface
                 && (!empty($info['label']))
                 && (!empty($info['field']))
             ) {
-                // Add right if it does not exists : security for update
-                if (!isset($availablerights[$info['field']])) {
-                    ProfileRight::addProfileRights([$info['field']]);
-                }
-
                 $row = ['label'   => $info['label'],
                     'columns' => [],
                 ];
