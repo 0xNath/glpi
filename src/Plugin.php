@@ -718,6 +718,7 @@ class Plugin extends CommonDBTM
                     'name'    => 'plugins_execution_mode',
                 ],
             );
+            Config::clearConfigurationCache('core');
 
             Event::log(
                 '',

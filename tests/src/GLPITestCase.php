@@ -39,6 +39,7 @@ use CartridgeItem;
 use Change;
 use CommonDBTM;
 use Computer;
+use Config;
 use Consumable;
 use ConsumableItem;
 use DateTime;
@@ -543,6 +544,7 @@ class GLPITestCase extends TestCase
 
         // Statics values
         Log::$use_queue = false;
+        Config::clearConfigurationCache();
         CommonDBTM::clearSearchOptionCache();
         SearchOption::clearSearchOptionCache();
         Dropdown::resetItemtypesStaticCache();
