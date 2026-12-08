@@ -356,4 +356,24 @@ class FrontEndAssetsExtensionTest extends GLPITestCase
         $this->assertStringStartsWith('/subfolder/js/scripts_1.js', $ext->jsPath('js/scripts_1.js'));
         $this->assertStringStartsWith('/subfolder/css/styles_1.css', $ext->cssPath('css/styles_1.css'));
     }
+
+    public function testLocalesJsSkipsPluginsWithoutLoadedTranslations(): void
+    {
+        $prop = new \ReflectionProperty(\Plugin::class, 'activated_plugins');
+        $original = $prop->getValue();
+
+        try {
+            $prop->setValue(null, array_merge($original, ['no_locale_plugin']));
+            $ext = new FrontEndAssetsExtension();
+            $script = $ext->localesJs();
+
+            $this->assertStringContainsString("i18n.loadJSON(json, 'glpi')", $script);
+            $this->assertTrue(\Plugin::hasLoadedTranslations('tester', \Session::getLanguage()));
+            $this->assertStringContainsString("i18n.loadJSON(json, 'tester')", $script);
+            $this->assertFalse(\Plugin::hasLoadedTranslations('no_locale_plugin', \Session::getLanguage()));
+            $this->assertStringNotContainsString("i18n.loadJSON(json, 'no_locale_plugin')", $script);
+        } finally {
+            $prop->setValue(null, $original);
+        }
+    }
 }
