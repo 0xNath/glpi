@@ -547,6 +547,7 @@ class GLPITestCase extends TestCase
         SearchOption::clearSearchOptionCache();
         Dropdown::resetItemtypesStaticCache();
         Session::clearEntitiesCountCache();
+        Session::clearCurrentProfileCache();
 
         // Reboot assets definitions
         AssetDefinitionManager::unsetInstance();
