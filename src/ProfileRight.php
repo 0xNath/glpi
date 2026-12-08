@@ -165,6 +165,7 @@ class ProfileRight extends CommonDBChild
 
         $ok = true;
         $GLPI_CACHE->set('all_possible_rights', []);
+        Session::clearCurrentProfileCache();
 
         $iterator = $DB->request([
             'SELECT'   => ['id'],
@@ -200,6 +201,7 @@ class ProfileRight extends CommonDBChild
         global $DB, $GLPI_CACHE;
 
         $GLPI_CACHE->set('all_possible_rights', []);
+        Session::clearCurrentProfileCache();
         $ok = true;
         foreach ($rights as $name) {
             $result = $DB->delete(
@@ -269,6 +271,7 @@ class ProfileRight extends CommonDBChild
                 }
             }
         }
+        Session::clearCurrentProfileCache();
     }
 
 

@@ -553,6 +553,7 @@ class GLPITestCase extends TestCase
         SearchOption::clearSearchOptionCache();
         Dropdown::resetItemtypesStaticCache();
         Session::clearEntitiesCountCache();
+        Session::clearCurrentProfileCache();
         User::clearNicknameCache();
         NotificationTarget::resetTargetCache();
         NotificationEvent::resetEventsCache();

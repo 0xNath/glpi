@@ -261,6 +261,8 @@ class Profile extends CommonDBTM implements LinkableToTilesInterface
     {
         global $DB;
 
+        Session::clearCurrentProfileCache();
+
         NotificationTarget::resetTargetCache();
 
         if ($this->profileRight !== []) {
@@ -353,6 +355,7 @@ class Profile extends CommonDBTM implements LinkableToTilesInterface
 
     public function cleanDBonPurge()
     {
+        Session::clearCurrentProfileCache();
         NotificationTarget::resetTargetCache();
         $this->deleteChildrenAndRelationsFromDb(
             [
