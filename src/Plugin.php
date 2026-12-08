@@ -2811,7 +2811,7 @@ class Plugin extends CommonDBTM
             'nosearch'           => true,
             'datatype'           => 'specific',
             'noremove'           => true,
-            'additionalfields'   => ['directory'],
+            'additionalfields'   => ['directory', 'state', 'name', 'version'],
         ];
 
         return $tab;
@@ -2841,7 +2841,17 @@ class Plugin extends CommonDBTM
                 $ID = $values[$field];
 
                 $plugin = new self();
-                $plugin->getFromDB($ID);
+                if (isset($values['directory'], $values['state'], $values['name'], $values['version'])) {
+                    $plugin->fields = [
+                        'id'        => $ID,
+                        'directory' => $values['directory'],
+                        'state'     => $values['state'],
+                        'name'      => $values['name'],
+                        'version'   => $values['version'],
+                    ];
+                } else {
+                    $plugin->getFromDB($ID);
+                }
 
                 $directory = $plugin->fields['directory'];
                 $state = (int) $plugin->fields['state'];

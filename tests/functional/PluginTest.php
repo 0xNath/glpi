@@ -1176,6 +1176,44 @@ PHP
             $this->assertSame(array_values(array_unique($activated_plugins)), array_values($activated_plugins));
         }
 
+        public function testGetSpecificValueToDisplayHydratesFromSearchValuesWithoutDbQuery(): void
+        {
+            $plugin = new Plugin();
+            $this->assertTrue($plugin->getFromDBbyDir('tester'));
+
+            $expected = Plugin::getSpecificValueToDisplay('id', $plugin->getID());
+
+            $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+            $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+
+            try {
+                $actual = Plugin::getSpecificValueToDisplay('id', [
+                    'id'        => $plugin->getID(),
+                    'directory' => $plugin->fields['directory'],
+                    'state'     => $plugin->fields['state'],
+                    'name'      => $plugin->fields['name'],
+                    'version'   => $plugin->fields['version'],
+                ]);
+                $queries = array_slice(
+                    \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                    $before
+                );
+                $plugin_queries = array_filter(
+                    $queries,
+                    static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_plugins')
+                );
+                $this->assertSame($expected, $actual);
+                $this->assertCount(0, $plugin_queries);
+            } finally {
+                if ($prev_mode === null) {
+                    unset($_SESSION['glpi_use_mode']);
+                } else {
+                    $_SESSION['glpi_use_mode'] = $prev_mode;
+                }
+            }
+        }
+
         private function getPluginMock(array $options = [])
         {
             $plugin = new class extends Plugin {
