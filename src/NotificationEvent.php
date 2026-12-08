@@ -40,6 +40,14 @@ class NotificationEvent extends CommonDBTM
 {
     protected static bool $notable = true;
 
+    /** @var array<string, array<string, array<string, string>|null>> */
+    private static array $events_cache = [];
+
+    public static function resetEventsCache(): void
+    {
+        self::$events_cache = [];
+    }
+
     #[Override]
     public static function getTypeName($nb = 0)
     {
@@ -89,13 +97,15 @@ class NotificationEvent extends CommonDBTM
     public static function getEventName($itemtype, $event)
     {
 
-        $events = [];
-        $target = NotificationTarget::getInstanceByType($itemtype);
-        if ($target) {
-            $events = $target->getAllEvents();
-            if (isset($events[$event])) {
-                return $events[$event];
-            }
+        $lang = Session::getLanguage();
+        if (!array_key_exists($itemtype, self::$events_cache[$lang] ?? [])) {
+            $target = NotificationTarget::getInstanceByType($itemtype);
+            self::$events_cache[$lang][$itemtype] = $target ? $target->getAllEvents() : null;
+        }
+
+        $events = self::$events_cache[$lang][$itemtype];
+        if ($events !== null && isset($events[$event])) {
+            return $events[$event];
         }
         return NOT_AVAILABLE;
     }
