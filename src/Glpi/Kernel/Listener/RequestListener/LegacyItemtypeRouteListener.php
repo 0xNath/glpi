@@ -370,8 +370,6 @@ final readonly class LegacyItemtypeRouteListener implements EventSubscriberInter
 
     private function isPluginActive(string $plugin_name): bool
     {
-        $plugin = new Plugin();
-
-        return $plugin->isInstalled($plugin_name) && $plugin->isActivated($plugin_name);
+        return Plugin::isPluginActive($plugin_name);
     }
 }
