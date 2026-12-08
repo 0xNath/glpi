@@ -1270,4 +1270,48 @@ SQL,
         $this->expectExceptionMessage('Number of placeholders (1) in SQL statement does not match number of values (2).');
         $instance->executeStatement($stmt, [1, 2]);
     }
+
+    public function testTableExistsNegativeCacheAndLikeEscaping(): void
+    {
+        $instance = new class extends \DB {
+            public int $list_tables_calls = 0;
+
+            public function listTables($table = 'glpi\_%', array $where = [])
+            {
+                $this->list_tables_calls++;
+                return parent::listTables($table, $where);
+            }
+        };
+
+        // First glpi_* lookup warms all glpi_% tables in 1 query.
+        $this->assertTrue($instance->tableExists('glpi_configs'));
+        $this->assertSame(1, $instance->list_tables_calls);
+
+        // Missing glpi_* tables hit negative cache with 0 extra queries.
+        $this->assertFalse($instance->tableExists('glpi_plugin_nonexistent_xyz'));
+        $this->assertFalse($instance->tableExists('glpi_plugin_nonexistent_xyz'));
+        $this->assertSame(1, $instance->list_tables_calls);
+
+        // Non-glpi_ missing table queries once, then caches false.
+        $this->assertFalse($instance->tableExists('fakeTable'));
+        $this->assertSame(2, $instance->list_tables_calls);
+        $this->assertFalse($instance->tableExists('fakeTable'));
+        $this->assertSame(2, $instance->list_tables_calls);
+
+        // Underscore wildcard must not match glpi_configs.
+        $this->assertFalse($instance->tableExists('glpi_conf_gs', false));
+
+        // DDL invalidates schema cache immediately.
+        $tmp_table = 'glpi_test_neg_cache_' . bin2hex(random_bytes(4));
+        $this->assertFalse($instance->tableExists($tmp_table));
+        try {
+            $instance->doQuery("CREATE TEMPORARY TABLE `{$tmp_table}` (`id` INT UNSIGNED NOT NULL)");
+            // clearSchemaCache() ran on CREATE; re-checking a known table re-queries once.
+            $before = $instance->list_tables_calls;
+            $this->assertTrue($instance->tableExists('glpi_configs'));
+            $this->assertSame($before + 1, $instance->list_tables_calls);
+        } finally {
+            $instance->doQuery("DROP TEMPORARY TABLE IF EXISTS `{$tmp_table}`");
+        }
+    }
 }
