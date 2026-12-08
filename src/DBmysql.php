@@ -2230,6 +2230,7 @@ class DBmysql
             $profile_query_num = $this->statement_profile_queries[$stmt] ?? null;
             if ($profile_query_num !== null) {
                 unset($this->statement_profile_queries[$stmt]);
+                Profile::getCurrent()->setSQLQueryRows($profile_query_num, (int) $res->num_rows);
                 if ($warnings !== '') {
                     Profile::getCurrent()->addSQLQueryWarnings($profile_query_num, $warnings);
                 }

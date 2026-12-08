@@ -248,6 +248,23 @@ final class Profile
         $query_warnings = trim($query_warnings . "\n" . $warnings);
     }
 
+    /**
+     * Update the row count for a SQL query that was registered using self::addSQLQueryData().
+     *
+     * @param int $num Number of the query, as returned by self::addSQLQueryData()
+     * @param int $rows
+     *
+     * @return void
+     */
+    public function setSQLQueryRows(int $num, int $rows): void
+    {
+        if ($this->disabled || !isset($this->additional_info['sql']['queries'][$num])) {
+            return;
+        }
+
+        $this->additional_info['sql']['queries'][$num]['rows'] = $rows;
+    }
+
     public function getDebugInfo(): array
     {
         if ($this->is_readonly) {
