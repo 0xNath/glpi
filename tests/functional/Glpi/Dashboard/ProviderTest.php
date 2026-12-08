@@ -3660,4 +3660,69 @@ class ProviderTest extends DbTestCase
 
         return $ticket;
     }
+
+    public function testGetFiltersCriteriaSkipsCanBeAppliedWhenFilterNotActive(): void
+    {
+        global $PLUGIN_HOOKS;
+
+        $spy = new class extends \Glpi\Dashboard\Filters\AbstractFilter {
+            public static int $can_be_applied_calls = 0;
+
+            public static function getName(): string
+            {
+                return 'Spy filter';
+            }
+
+            public static function getId(): string
+            {
+                return 'spy_filter';
+            }
+
+            public static function canBeApplied(string $table): bool
+            {
+                self::$can_be_applied_calls++;
+                return true;
+            }
+
+            public static function getCriteria(string $table, $value): array
+            {
+                return [];
+            }
+
+            public static function getSearchCriteria(string $table, $value): array
+            {
+                return [];
+            }
+
+            public static function getHtml($value): string
+            {
+                return '';
+            }
+        };
+        $spy_class = $spy::class;
+        $spy_class::$can_be_applied_calls = 0;
+
+        $original_hooks = $PLUGIN_HOOKS[\Glpi\Plugin\Hooks::DASHBOARD_FILTERS] ?? null;
+        $PLUGIN_HOOKS[\Glpi\Plugin\Hooks::DASHBOARD_FILTERS]['tester'] = [$spy_class];
+
+        try {
+            $this->assertSame([], Provider::getFiltersCriteria(\Ticket::getTable(), []));
+            $this->assertSame(0, $spy_class::$can_be_applied_calls);
+
+            Provider::getSearchFiltersCriteria(\Ticket::getTable(), [], true);
+            $this->assertSame(0, $spy_class::$can_be_applied_calls);
+
+            Provider::getFiltersCriteria(\Ticket::getTable(), ['other_filter' => '1']);
+            $this->assertSame(0, $spy_class::$can_be_applied_calls);
+
+            Provider::getFiltersCriteria(\Ticket::getTable(), ['spy_filter' => '1']);
+            $this->assertSame(1, $spy_class::$can_be_applied_calls);
+        } finally {
+            if ($original_hooks === null) {
+                unset($PLUGIN_HOOKS[\Glpi\Plugin\Hooks::DASHBOARD_FILTERS]);
+            } else {
+                $PLUGIN_HOOKS[\Glpi\Plugin\Hooks::DASHBOARD_FILTERS] = $original_hooks;
+            }
+        }
+    }
 }
