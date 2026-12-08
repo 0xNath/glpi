@@ -1270,4 +1270,29 @@ SQL,
         $this->expectExceptionMessage('Number of placeholders (1) in SQL statement does not match number of values (2).');
         $instance->executeStatement($stmt, [1, 2]);
     }
+
+    public function testPreparedSelectRecordsRowCountInDebugProfile(): void
+    {
+        global $DB;
+
+        $use_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        try {
+            $rows = iterator_to_array($DB->request([
+                'FROM'  => 'glpi_configs',
+                'LIMIT' => 3,
+            ]));
+        } finally {
+            if ($use_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $use_mode;
+            }
+        }
+
+        $queries = Profile::getCurrent()->getDebugInfo()['sql']['queries'];
+        $query = end($queries);
+        $this->assertSame(count($rows), $query['rows']);
+        $this->assertSame(3, $query['rows']);
+    }
 }
