@@ -2281,10 +2281,11 @@ class Entity extends CommonTreeDropdown implements
         $ref_cache_key = sprintf('entity_%d_config_%s', $entities_id, $fieldref);
         $val_cache_key = sprintf('entity_%d_config_%s', $entities_id, $fieldval);
 
-        $ref = $GLPI_CACHE->get($ref_cache_key);
-        $val = $fieldref === $fieldval ? $ref : $GLPI_CACHE->get($val_cache_key);
+        $cache_miss = new stdClass();
+        $ref = $GLPI_CACHE->get($ref_cache_key, $cache_miss);
+        $val = $fieldref === $fieldval ? $ref : $GLPI_CACHE->get($val_cache_key, $cache_miss);
 
-        if ($ref === null || $val === null) {
+        if ($ref === $cache_miss || $val === $cache_miss) {
             $entities_query = [
                 'SELECT' => ['id', 'entities_id', $fieldref],
                 'FROM'   => self::getTable(),
@@ -2295,6 +2296,8 @@ class Entity extends CommonTreeDropdown implements
             }
             $entities_data = iterator_to_array($DB->request($entities_query));
 
+            $ref = null;
+            $val = null;
             $current_id = $entities_id;
             while ($current_id !== null) {
                 if (!array_key_exists($current_id, $entities_data)) {
@@ -2315,12 +2318,14 @@ class Entity extends CommonTreeDropdown implements
                 $current_id = $entity_data['entities_id'];
             }
 
-            $GLPI_CACHE->setMultiple(
-                [
-                    $ref_cache_key => $ref,
-                    $val_cache_key => $val,
-                ]
-            );
+            if (array_key_exists($entities_id, $entities_data)) {
+                $GLPI_CACHE->setMultiple(
+                    [
+                        $ref_cache_key => $ref,
+                        $val_cache_key => $val,
+                    ]
+                );
+            }
         }
 
         return $val ?? $default_value;
