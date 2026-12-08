@@ -544,6 +544,7 @@ class GLPITestCase extends TestCase
 
         // Statics values
         Log::$use_queue = false;
+        Plugin::resetBootablePluginsCache();
         Config::clearConfigurationCache();
         CommonDBTM::clearSearchOptionCache();
         SearchOption::clearSearchOptionCache();
