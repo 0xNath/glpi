@@ -1036,4 +1036,32 @@ JSON;
 
         $this->assertEquals($expected_count, $this->countQueuedRequestForWebhook($webhook));
     }
+
+    public function testActiveWebhooksCacheLifecycle(): void
+    {
+        global $GLPI_CACHE;
+
+        $this->assertFalse(Webhook::hasActiveWebhooks('new', Ticket::class));
+        $this->assertTrue($GLPI_CACHE->has('glpi_active_webhooks'));
+
+        $webhook = $this->createItem(Webhook::class, [
+            'name'                => 'Cached webhook',
+            'entities_id'         => $this->getTestRootEntity(true),
+            'url'                 => 'http://localhost',
+            'itemtype'            => Ticket::class,
+            'event'               => 'new',
+            'is_active'           => 1,
+            'use_default_payload' => 1,
+        ]);
+        $this->assertTrue(Webhook::hasActiveWebhooks('new', Ticket::class));
+
+        $this->updateItem(Webhook::class, $webhook->getID(), ['is_active' => 0]);
+        $this->assertFalse(Webhook::hasActiveWebhooks('new', Ticket::class));
+
+        $this->updateItem(Webhook::class, $webhook->getID(), ['is_active' => 1]);
+        $this->assertTrue(Webhook::hasActiveWebhooks('new', Ticket::class));
+
+        $this->deleteItem(Webhook::class, $webhook->getID(), true);
+        $this->assertFalse(Webhook::hasActiveWebhooks('new', Ticket::class));
+    }
 }
