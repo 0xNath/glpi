@@ -1218,6 +1218,30 @@ PHP
             $this->assertCount(0, $plugin_queries);
         }
 
+        public function testBootPluginsReusesCheckStatesQuery(): void
+        {
+            $plugin = new class extends Plugin {
+                public int $find_calls = 0;
+
+                public function find($condition = [], $order = [], $limit = null)
+                {
+                    $this->find_calls++;
+                    return parent::find($condition, $order, $limit);
+                }
+            };
+
+            $plugin->checkStates(false);
+            $this->assertSame(1, $plugin->find_calls);
+
+            // Consumes cached rows from checkStates() without a second DB query.
+            $plugin->bootPlugins();
+            $this->assertSame(1, $plugin->find_calls);
+
+            // One-shot cache is now empty: a second bootPlugins() hits DB again.
+            $plugin->bootPlugins();
+            $this->assertSame(2, $plugin->find_calls);
+        }
+
         private function getPluginMock(array $options = [])
         {
             $plugin = new class extends Plugin {
