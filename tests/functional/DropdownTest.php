@@ -3567,4 +3567,55 @@ HTML;
         $this->assertStringNotContainsString("trigger('setValue'", $output);
         $this->assertSame(1, substr_count($output, 'dropdownAllItems.php'));
     }
+
+    public function testShowSkipsDropdownCommentsQueryWhenUnused(): void
+    {
+        $this->login();
+        $location = $this->createItem(Location::class, [
+            'name'        => 'Dropdown comment skip loc',
+            'comment'     => 'Tooltip text',
+            'entities_id' => $this->getTestRootEntity(true),
+        ]);
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        $count_loc_queries = static function (int $offset): int {
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $offset
+            );
+            $matched = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_locations')
+            );
+            return count($matched);
+        };
+
+        try {
+            // comments => false skips getDropdownComments(): 1 query instead of 2.
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            Dropdown::show(Location::class, [
+                'value'    => $location->getID(),
+                'comments' => false,
+                'display'  => false,
+            ]);
+            $this->assertSame(1, $count_loc_queries($before));
+
+            // readonly => true also skips getDropdownComments(): 1 query instead of 2.
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            Dropdown::show(Location::class, [
+                'value'    => $location->getID(),
+                'comments' => true,
+                'readonly' => true,
+                'display'  => false,
+            ]);
+            $this->assertSame(1, $count_loc_queries($before));
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
 }
