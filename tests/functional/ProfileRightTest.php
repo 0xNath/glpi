@@ -126,4 +126,35 @@ class ProfileRightTest extends DbTestCase
         $this->assertTrue($right->update(['id' => $right->getID(), 'rights' => READ | UPDATE]));
         $this->assertSame(READ | UPDATE, \ProfileRight::getProfileRights($super_admin, ['config'])['config']);
     }
+
+    public function testUpdateProfileRightsDefersLastRightsUpdateAndPreservesPossibleRightsCache(): void
+    {
+        global $GLPI_CACHE;
+
+        $this->login();
+        $profile = $this->createItem(\Profile::class, ['name' => __FUNCTION__, 'interface' => 'central']);
+
+        // Warm all_possible_rights cache; getEmpty() must not clear it.
+        $this->assertNotEmpty(\ProfileRight::getAllPossibleRights());
+        $empty = new \Profile();
+        $this->assertTrue($empty->getEmpty());
+        $this->assertNotEmpty($GLPI_CACHE->get('all_possible_rights'));
+
+        // Batch update 3 rights: last_rights_update should be updated once.
+        $this->updateItem(\Profile::class, $profile->getID(), ['last_rights_update' => null]);
+        \ProfileRight::updateProfileRights($profile->getID(), [
+            'plugin_batch_a' => READ,
+            'plugin_batch_b' => READ | UPDATE,
+            'plugin_batch_c' => ALLSTANDARDRIGHT,
+        ]);
+
+        $this->assertTrue($profile->getFromDB($profile->getID()));
+        $this->assertNotNull($profile->fields['last_rights_update']);
+        $this->assertSame(
+            ['plugin_batch_a' => READ, 'plugin_batch_b' => READ | UPDATE, 'plugin_batch_c' => ALLSTANDARDRIGHT],
+            \ProfileRight::getProfileRights($profile->getID(), ['plugin_batch_a', 'plugin_batch_b', 'plugin_batch_c'])
+        );
+        // Unknown rights added via post_addItem() must have invalidated all_possible_rights.
+        $this->assertArrayHasKey('plugin_batch_a', \ProfileRight::getAllPossibleRights());
+    }
 }

@@ -50,6 +50,11 @@ class ProfileRight extends CommonDBChild
     public static string $items_id = 'profiles_id'; // Field name
     public bool $dohistory       = true;
 
+    private static int $defer_last_rights_update_depth = 0;
+
+    /** @var array<int, true> */
+    private static array $deferred_last_rights_update_profiles = [];
+
     /**
      * {@inheritDoc}
      * @note Unlike the default implementation, this one handles the fact that some or all profile rights
@@ -277,21 +282,38 @@ class ProfileRight extends CommonDBChild
      */
     public static function updateProfileRights($profiles_id, array $rights = [])
     {
+        global $DB;
+
+        $profiles_id = (int) $profiles_id;
+        $rights_to_update = array_filter($rights, static fn($right) => isset($right));
+
+        $existing_ids = [];
+        if ($rights_to_update !== []) {
+            $iterator = $DB->request([
+                'SELECT' => ['id', 'name'],
+                'FROM'   => self::getTable(),
+                'WHERE'  => [
+                    'profiles_id' => $profiles_id,
+                    'name'        => array_keys($rights_to_update),
+                ],
+            ]);
+            foreach ($iterator as $row) {
+                $existing_ids[$row['name']] = (int) $row['id'];
+            }
+        }
 
         $me = new self();
-        foreach ($rights as $name => $right) {
-            if (isset($right)) {
-                if (
-                    $me->getFromDBByCrit(['profiles_id'   => $profiles_id,
-                        'name'          => $name,
-                    ])
-                ) {
-                    $input = ['id'          => $me->getID(),
-                        'rights'      => $right,
-                    ];
-                    $me->update($input);
+        self::$defer_last_rights_update_depth++;
+        try {
+            foreach ($rights_to_update as $name => $right) {
+                if (isset($existing_ids[$name])) {
+                    $me->update([
+                        'id'     => $existing_ids[$name],
+                        'rights' => $right,
+                    ]);
                 } else {
-                    $input = ['profiles_id' => $profiles_id,
+                    $input = [
+                        'profiles_id' => $profiles_id,
                         'name'        => $name,
                         'rights'      => $right,
                     ];
@@ -311,6 +333,15 @@ class ProfileRight extends CommonDBChild
                             $me->update(['id' => $me->getID(), 'rights' => $right]);
                         }
                     }
+                }
+            }
+        } finally {
+            self::$defer_last_rights_update_depth--;
+            if (self::$defer_last_rights_update_depth === 0 && self::$deferred_last_rights_update_profiles !== []) {
+                $pending = array_keys(self::$deferred_last_rights_update_profiles);
+                self::$deferred_last_rights_update_profiles = [];
+                foreach ($pending as $pending_profile_id) {
+                    $me->updateProfileLastRightsUpdate($pending_profile_id);
                 }
             }
         }
@@ -384,6 +415,9 @@ class ProfileRight extends CommonDBChild
      */
     public function post_addItem($history = true)
     {
+        if (!array_key_exists($this->fields['name'], self::getAllPossibleRights())) {
+            self::cleanAllPossibleRights();
+        }
         // Refresh session rights to avoid log out and login when rights change
         $this->updateProfileLastRightsUpdate($this->fields['profiles_id']);
     }
@@ -402,6 +436,11 @@ class ProfileRight extends CommonDBChild
      */
     private function updateProfileLastRightsUpdate(int $profile_id): void
     {
+        if (self::$defer_last_rights_update_depth > 0) {
+            self::$deferred_last_rights_update_profiles[$profile_id] = true;
+            return;
+        }
+
         Profile::getById($profile_id)->update([
             'id'                 => $profile_id,
             'last_rights_update' => Session::getCurrentTime(),
