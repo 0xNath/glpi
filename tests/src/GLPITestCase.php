@@ -84,6 +84,7 @@ use Software;
 use SoftwareLicense;
 use Throwable;
 use Ticket;
+use User;
 
 // Main GLPI test case. All tests should extend this class.
 
@@ -552,6 +553,7 @@ class GLPITestCase extends TestCase
         SearchOption::clearSearchOptionCache();
         Dropdown::resetItemtypesStaticCache();
         Session::clearEntitiesCountCache();
+        User::clearNicknameCache();
         NotificationTarget::resetTargetCache();
         NotificationEvent::resetEventsCache();
 
