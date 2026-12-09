@@ -416,6 +416,7 @@ class GLPIKey
                     break;
                 }
             }
+            Config::clearConfigurationCache($context);
         }
 
         return $success;

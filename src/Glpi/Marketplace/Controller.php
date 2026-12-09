@@ -427,7 +427,10 @@ class Controller extends CommonGLPI
         $api_version   = $api_plugin['version'] ?? "";
         $local_version = $local_plugin['version'] ?? "";
 
-        if (!$plugin_inst->isNewItem()) {
+        if (
+            !$plugin_inst->isNewItem()
+            && ($local_plugin['highest_available_version'] ?? '') !== $api_version
+        ) {
             $plugin_inst->update([
                 'id'                        => $local_plugin['id'],
                 'highest_available_version' => $api_version,

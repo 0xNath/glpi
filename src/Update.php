@@ -285,6 +285,7 @@ class Update
                         'name'    => 'version',
                     ]
                 );
+                Config::clearConfigurationCache('core');
             }
 
             $progress_indicator?->advance();
@@ -378,6 +379,7 @@ class Update
                 ]
             );
         }
+        Config::clearConfigurationCache('core');
 
         // Reset telemetry if its state is running, assuming it remained stuck due to telemetry service issue (see #7492).
         $crontask_telemetry = new CronTask();

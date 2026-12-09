@@ -514,6 +514,7 @@ class CronTask extends CommonDBTM
                 'ISPLUGIN',
                 new QueryExpression(QueryFunction::unixTimestamp($DB::quoteName('lastrun')) . ' + ' . $DB::quoteName('frequency')),
             ],
+            'LIMIT'  => 1,
         ]);
 
         if (count($iterator)) {
@@ -930,9 +931,12 @@ class CronTask extends CommonDBTM
                             ) . "\n" . $undefined_msg
                         );
                     }
-                } elseif ($i === 1) {
-                    $msgcron = sprintf(__('%1$s: %2$s'), $msgprefix, __('Nothing to launch'));
-                    Toolbox::logInFile('cron', $msgcron . "\n");
+                } else {
+                    if ($i === 1) {
+                        $msgcron = sprintf(__('%1$s: %2$s'), $msgprefix, __('Nothing to launch'));
+                        Toolbox::logInFile('cron', $msgcron . "\n");
+                    }
+                    break;
                 }
             }
 

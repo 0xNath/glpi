@@ -84,6 +84,9 @@ class User extends CommonDBTM implements TreeBrowseInterface
 
     private bool $must_process_ruleright = false;
 
+    /** @var array<int, string> */
+    private static array $nickname_cache = [];
+
     // NAME FIRSTNAME ORDER TYPE
     public const REALNAME_BEFORE   = 0;
     public const FIRSTNAME_BEFORE  = 1;
@@ -613,6 +616,8 @@ class User extends CommonDBTM implements TreeBrowseInterface
         // Alert does not extends CommonDBConnexity
         $alert = new Alert();
         $alert->cleanDBonItemDelete($this->getType(), $this->fields['id']);
+
+        unset(self::$nickname_cache[(int) $this->fields['id']]);
     }
 
 
@@ -1074,6 +1079,7 @@ class User extends CommonDBTM implements TreeBrowseInterface
 
     public function post_addItem()
     {
+        unset(self::$nickname_cache[(int) $this->fields['id']]);
 
         $this->updateUserEmails();
         $this->syncLdapGroups();
@@ -1674,6 +1680,8 @@ class User extends CommonDBTM implements TreeBrowseInterface
 
     public function post_updateItem($history = true)
     {
+        unset(self::$nickname_cache[(int) $this->fields['id']]);
+
         $this->updateUserEmails();
         $this->syncLdapGroups();
         $this->syncDynamicEmails();
@@ -7016,13 +7024,28 @@ HTML;
 
             case Entity::ANONYMIZE_USE_NICKNAME:
             case Entity::ANONYMIZE_USE_NICKNAME_USER:
-                $user = new User();
-                if (!$user->getFromDB($users_id)) {
+                if ($users_id <= 0) {
                     return '';
                 }
 
-                return $user->fields['nickname'] ?? '';
+                if (!array_key_exists($users_id, self::$nickname_cache)) {
+                    global $DB;
+                    $row = $DB->request([
+                        'SELECT' => ['nickname'],
+                        'FROM'   => self::getTable(),
+                        'WHERE'  => ['id' => $users_id],
+                        'LIMIT'  => 1,
+                    ])->current();
+                    self::$nickname_cache[$users_id] = is_array($row) ? ($row['nickname'] ?? '') : '';
+                }
+
+                return self::$nickname_cache[$users_id];
         }
+    }
+
+    public static function clearNicknameCache(): void
+    {
+        self::$nickname_cache = [];
     }
 
     /**

@@ -87,6 +87,11 @@ class Session
     private static bool $bypass_right_checks = false;
 
     /**
+     * Active profile loaded by getCurrentProfile(), kept for the current request.
+     */
+    private static ?Profile $current_profile = null;
+
+    /**
      * Destroy the current session
      *
      * @return void
@@ -99,6 +104,7 @@ class Session
         session_unset();
         // destroy may cause problems (no login / back to login page)
         $_SESSION = [];
+        self::clearCurrentProfileCache();
         // write_close may cause troubles (no login / back to login page)
     }
 
@@ -356,6 +362,14 @@ class Session
               || ((countElementsInTable("glpi_entities")) == count($_SESSION["glpiactiveentities"] ?? [])));
     }
 
+    /**
+     * Forget the active profile kept by getCurrentProfile(), to be called when the session profile changes or is updated.
+     */
+    public static function clearCurrentProfileCache(): void
+    {
+        self::$current_profile = null;
+    }
+
 
     /** Add an item to the navigate through search results list
      *
@@ -603,6 +617,7 @@ class Session
                 $data['entities'] = $_SESSION['glpiprofiles'][$ID]['entities'];
 
                 $_SESSION['glpiactiveprofile']  = $data;
+                self::clearCurrentProfileCache();
                 $_SESSION['glpiactiveentities'] = [];
 
                 Search::resetSaveSearch();
@@ -2444,6 +2459,7 @@ class Session
     {
         $current_profile_id = $_SESSION['glpiactiveprofile']['id'];
 
+        self::clearCurrentProfileCache();
         $profile = new Profile();
         if ($profile->getFromDB($current_profile_id)) {
             $profile->cleanProfile();
@@ -2481,10 +2497,13 @@ class Session
 
     public static function getCurrentProfile(): Profile
     {
-        //FIXME: Why are we loading the full profile from the DB again when the callers of this just use information that is already in the session?
         $profile_id = $_SESSION['glpiactiveprofile']['id'] ?? null;
         if ($profile_id === null) {
             throw new RuntimeException("No active session");
+        }
+
+        if (self::$current_profile !== null && (int) self::$current_profile->getID() === (int) $profile_id) {
+            return clone self::$current_profile;
         }
 
         $profile = Profile::getById($profile_id);
@@ -2492,7 +2511,9 @@ class Session
             throw new RuntimeException("Failed to load profile: $profile_id");
         }
 
-        return $profile;
+        self::$current_profile = $profile;
+
+        return clone $profile;
     }
 
     /**

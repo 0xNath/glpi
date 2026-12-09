@@ -136,6 +136,21 @@ class NotificationTarget extends CommonDBChild
 
     private ?string $event                      = null;
 
+    /** @var list<array{id: int, name: string}>|null */
+    private static ?array $profiles_cache       = null;
+
+    /** @var array<string, list<array{id: int, name: string}>> */
+    private static array $groups_cache          = [];
+
+    /**
+     * Reset request-local static caches for profile and group targets.
+     */
+    public static function resetTargetCache(): void
+    {
+        self::$profiles_cache = null;
+        self::$groups_cache = [];
+    }
+
     /** @var string */
     public const TAG_LANGUAGE               = 'lang';
 
@@ -1142,8 +1157,15 @@ class NotificationTarget extends CommonDBChild
     {
         global $DB;
 
-        $profiles = $DB->request(['FROM' => Profile::getTable()]);
-        foreach ($profiles as $data) {
+        if (self::$profiles_cache === null) {
+            $profiles = $DB->request([
+                'SELECT' => ['id', 'name'],
+                'FROM'   => Profile::getTable(),
+            ]);
+            self::$profiles_cache = iterator_to_array($profiles, false);
+        }
+
+        foreach (self::$profiles_cache as $data) {
             $this->addTarget(
                 $data["id"],
                 sprintf(__('%1$s: %2$s'), Profile::getTypeName(1), $data["name"]),
@@ -1163,17 +1185,22 @@ class NotificationTarget extends CommonDBChild
         global $DB;
 
         // Filter groups which can be notified and have members (as notifications are sent to members)
-        $iterator = $DB->request([
-            'SELECT' => ['id', 'name'],
-            'FROM'   => Group::getTable(),
-            'WHERE'  => [
-                'is_usergroup' => 1,
-                'is_notify'    => 1,
-            ] + getEntitiesRestrictCriteria('glpi_groups', 'entities_id', $entity, true),
-            'ORDER'  => 'name',
-        ]);
+        $entity_criteria = getEntitiesRestrictCriteria('glpi_groups', 'entities_id', $entity, true);
+        $cache_key = serialize($entity_criteria);
+        if (!array_key_exists($cache_key, self::$groups_cache)) {
+            $iterator = $DB->request([
+                'SELECT' => ['id', 'name'],
+                'FROM'   => Group::getTable(),
+                'WHERE'  => [
+                    'is_usergroup' => 1,
+                    'is_notify'    => 1,
+                ] + $entity_criteria,
+                'ORDER'  => 'name',
+            ]);
+            self::$groups_cache[$cache_key] = iterator_to_array($iterator, false);
+        }
 
-        foreach ($iterator as $data) {
+        foreach (self::$groups_cache[$cache_key] as $data) {
             //Add group
             $this->addTarget(
                 $data["id"],

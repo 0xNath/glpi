@@ -1134,6 +1134,7 @@ class Migration
                 'name'    => $values,
             ]
         );
+        Config::clearConfigurationCache($context);
         return $this;
     }
 
@@ -1169,6 +1170,7 @@ class Migration
                             ]
                         );
                     }
+                    Config::clearConfigurationCache($context);
                     $this->addDebugMessage(sprintf(
                         __('Configuration values added for %1$s (%2$s).'),
                         implode(', ', array_keys($config)),

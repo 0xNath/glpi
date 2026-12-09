@@ -370,10 +370,16 @@ class View extends CommonGLPI
             $messages = '<li class="warning"><i class="ti ti-alert-triangle fs-3x"></i>' . htmlescape($msg) . '</li>';
         }
 
+        $known_plugins = array_column((new Plugin())->getList(), null, 'directory');
+
         $plugins_li = "";
         foreach ($plugins as $plugin) {
             $plugin['description'] = self::getLocalizedDescription($plugin);
-            $plugins_li .= self::getPluginCard($plugin, $tab);
+            $plugin_inst = new Plugin();
+            if (isset($known_plugins[$plugin['key']])) {
+                $plugin_inst->fields = $known_plugins[$plugin['key']];
+            }
+            $plugins_li .= self::getPluginCard($plugin, $tab, $plugin_inst);
         }
 
         if (!$only_lis) {
@@ -527,11 +533,15 @@ JS;
      *
      * @return string the plugin card
      */
-    public static function getPluginCard(array $plugin = [], string $tab = "discover"): string
+    public static function getPluginCard(array $plugin = [], string $tab = "discover", ?Plugin $plugin_inst = null): string
     {
-        $plugin_key   = $plugin['key'];
-        $plugin_inst  = new Plugin();
-        $exist = $plugin_inst->getFromDBbyDir($plugin_key);
+        $plugin_key = $plugin['key'];
+        if ($plugin_inst === null) {
+            $plugin_inst = new Plugin();
+            $exist = $plugin_inst->getFromDBbyDir($plugin_key);
+        } else {
+            $exist = !$plugin_inst->isNewItem();
+        }
 
         $must_be_cleaned   = !$exist || !$plugin_inst->isLoadable($plugin_key);
 
@@ -551,7 +561,7 @@ JS;
                 ? 'suspended'
                 : Plugin::getStateKey($plugin_inst->fields['state'] ?? -1),
             'network_info'  => !static::$offline_mode ? self::getNetworkInformations($plugin) : '',
-            'buttons'       => self::getButtons($plugin_key),
+            'buttons'       => self::getButtons($plugin_key, $plugin_inst),
             'authors'       => array_column($plugin['authors'] ?? [], 'name', 'id'),
             'stars'         => ($plugin['note'] ?? -1) > 0 ? self::getStarsHtml($plugin['note']) : '',
             'updatable'     => !$must_be_cleaned && version_compare($plugin['version'], $plugin['highest_available_version'] ?? '0', '<'),
@@ -595,16 +605,23 @@ JS;
      *
      * @return string the buttons html
      */
-    public static function getButtons(string $plugin_key = ""): string
+    public static function getButtons(string $plugin_key = "", ?Plugin $plugin_inst = null): string
     {
         global $CFG_GLPI, $PLUGIN_HOOKS;
 
         $is_execution_suspended = (new Plugin())->isPluginsExecutionSuspended();
 
-        $plugin_inst        = new Plugin();
-        $exists             = $plugin_inst->getFromDBbyDir($plugin_key);
-        $is_installed       = $plugin_inst->isInstalled($plugin_key);
+        if ($plugin_inst === null) {
+            $plugin_inst = new Plugin();
+            $exists = $plugin_inst->getFromDBbyDir($plugin_key);
+        } else {
+            $exists = !$plugin_inst->isNewItem();
+        }
+        $is_loadable        = $exists && $plugin_inst->isLoadable($plugin_key);
+        $state              = $exists ? (int) $plugin_inst->fields['state'] : null;
         $is_actived         = $plugin_inst->isActivated($plugin_key);
+        $is_installed       = $is_actived
+            || ($is_loadable && in_array($state, [Plugin::ACTIVATED, Plugin::TOBECONFIGURED, Plugin::NOTACTIVATED], true));
 
         // The following block of buttons require the marketplace to be online
         $mk_controller = !static::$offline_mode ? new Controller($plugin_key) : null;
@@ -617,9 +634,9 @@ JS;
         $can_be_updated = $has_web_update && $can_be_overwritten;
 
         $config_page        = $PLUGIN_HOOKS['config_page'][$plugin_key] ?? "";
-        $must_be_cleaned   = $exists && !$plugin_inst->isLoadable($plugin_key);
+        $must_be_cleaned   = $exists && !$is_loadable;
         $has_local_install = $exists && !$must_be_cleaned && !$is_installed;
-        $has_local_update  = $exists && !$must_be_cleaned && $plugin_inst->isUpdatable($plugin_key);
+        $has_local_update  = $exists && !$must_be_cleaned && !$is_actived && $state === Plugin::NOTUPDATED;
 
         $error = "";
         if ($exists && !$is_execution_suspended && !$must_be_cleaned) {

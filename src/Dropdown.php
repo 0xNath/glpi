@@ -208,11 +208,12 @@ class Dropdown
             !$params['multiple']
             && ($params['value'] > 0 || ($itemtype == "Entity" && $params['value'] >= 0))
         ) {
-            $dropdown_name    = self::getDropdownName($table, $params['value']);
-            $dropdown_comment = self::getDropdownComments($table, (int) $params['value']);
+            $dropdown_name = self::getDropdownName($table, $params['value']);
             if ($dropdown_name !== '') {
-                $name    = $dropdown_name;
-                $comment = $dropdown_comment;
+                $name = $dropdown_name;
+                if ($params['comments'] && !$params['readonly'] && Session::getCurrentInterface() === 'central') {
+                    $comment = self::getDropdownComments($table, (int) $params['value']);
+                }
             }
         } elseif ($params['multiple']) {
             foreach ($params['values'] as $value) {

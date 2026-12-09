@@ -49,6 +49,7 @@ use Glpi\Asset\AssetDefinition;
 use Glpi\ContentTemplates\TemplateManager;
 use Glpi\Error\ErrorHandler;
 use Glpi\Event;
+use Glpi\Features\CacheableListInterface;
 use Glpi\Features\Clonable;
 use Glpi\Http\Request;
 use Glpi\Search\FilterableInterface;
@@ -61,7 +62,7 @@ use Twig\Extra\Markdown\MarkdownExtension;
 use function Safe\json_decode;
 use function Safe\json_encode;
 
-class Webhook extends CommonDBTM implements FilterableInterface
+class Webhook extends CommonDBTM implements CacheableListInterface, FilterableInterface
 {
     /** @use Clonable<static> */
     use Clonable;
@@ -75,6 +76,75 @@ class Webhook extends CommonDBTM implements FilterableInterface
     public static $undisclosedFields = [
         'secret', 'clientsecret',
     ];
+
+    public function getListCacheKey(): string
+    {
+        return 'glpi_active_webhooks';
+    }
+
+    public function invalidateListCache(): void
+    {
+        global $GLPI_CACHE;
+
+        $GLPI_CACHE?->delete($this->getListCacheKey());
+    }
+
+    /**
+     * Get active webhooks grouped by event and itemtype from cache/DB.
+     *
+     * @return array<string, array<string, list<array{id: int, entities_id: int, is_recursive: int}>>>
+     */
+    private static function getActiveWebhooksByEventAndItemtype(): array
+    {
+        global $DB, $GLPI_CACHE;
+
+        $cache_key = (new self())->getListCacheKey();
+        $cached = $GLPI_CACHE?->get($cache_key);
+        if (is_array($cached)) {
+            return $cached;
+        }
+
+        $grouped = [];
+        $it = $DB->request([
+            'SELECT' => ['id', 'event', 'itemtype', 'entities_id', 'is_recursive'],
+            'FROM'   => self::getTable(),
+            'WHERE'  => ['is_active' => 1],
+        ]);
+        foreach ($it as $row) {
+            $grouped[$row['event']][$row['itemtype']][] = [
+                'id'           => (int) $row['id'],
+                'entities_id'  => (int) $row['entities_id'],
+                'is_recursive' => (int) $row['is_recursive'],
+            ];
+        }
+
+        $GLPI_CACHE?->set($cache_key, $grouped);
+
+        return $grouped;
+    }
+
+    /**
+     * Check whether at least one active webhook is registered for the given event and itemtype.
+     */
+    public static function hasActiveWebhooks(string $event, string $itemtype): bool
+    {
+        global $DB;
+
+        if (!DBConnection::isDbAvailable() || !Config::isLegacyConfigurationLoaded() || Update::isUpdateMandatory()) {
+            return false;
+        }
+
+        try {
+            if (!$DB->tableExists(self::getTable())) {
+                return false;
+            }
+
+            return !empty(self::getActiveWebhooksByEventAndItemtype()[$event][$itemtype]);
+        } catch (Throwable $e) {
+            ErrorHandler::logCaughtException($e);
+            return false;
+        }
+    }
 
     public function getCloneRelations(): array
     {
@@ -1185,16 +1255,8 @@ class Webhook extends CommonDBTM implements FilterableInterface
             }
 
             // Get all active webhooks for the given event and item type
-            $it = $DB->request([
-                'SELECT' => ['id', 'entities_id', 'is_recursive'],
-                'FROM' => self::getTable(),
-                'WHERE' => [
-                    'event' => $event,
-                    'itemtype' => $item->getType(),
-                    'is_active' => 1,
-                ],
-            ]);
-            if ($it->count() === 0) {
+            $webhooks = self::getActiveWebhooksByEventAndItemtype()[$event][$item->getType()] ?? [];
+            if ($webhooks === []) {
                 return;
             }
 
@@ -1218,7 +1280,7 @@ class Webhook extends CommonDBTM implements FilterableInterface
             // Tasks have no entity of their own, use the one of their parent ITIL object
             $entity_item = $item instanceof CommonITILTask ? $item->getItem() : $item;
 
-            foreach ($it as $webhook_data) {
+            foreach ($webhooks as $webhook_data) {
                 $match_entity = false;
                 if ($entity_item !== false && $entity_item->isEntityAssign()) {
                     if ($webhook_data['is_recursive']) {

@@ -1779,14 +1779,17 @@ class Provider
     {
         $s_criteria = [];
         Profiler::getInstance()->start(__METHOD__);
-        $filters = Filter::getRegisteredFilterClasses();
 
-        foreach ($filters as $filter) {
-            if (!$filter::canBeApplied($table) || !array_key_exists($filter::getId(), $apply_filters)) {
-                continue;
+        if ($apply_filters !== []) {
+            $filters = Filter::getRegisteredFilterClasses();
+
+            foreach ($filters as $filter) {
+                if (!array_key_exists($filter::getId(), $apply_filters) || !$filter::canBeApplied($table)) {
+                    continue;
+                }
+                $filter_criteria = $filter::getSearchCriteria($table, $apply_filters[$filter::getId()]);
+                array_push($s_criteria, ...$filter_criteria);
             }
-            $filter_criteria = $filter::getSearchCriteria($table, $apply_filters[$filter::getId()]);
-            array_push($s_criteria, ...$filter_criteria);
         }
 
         $itemtype = getItemTypeForTable($table);
@@ -1806,13 +1809,17 @@ class Provider
      */
     public static function getFiltersCriteria(string $table = "", array $apply_filters = [])
     {
+        if ($apply_filters === []) {
+            return [];
+        }
+
         $where = [];
         $join  = [];
 
         $filters = Filter::getRegisteredFilterClasses();
 
         foreach ($filters as $filter) {
-            if (!$filter::canBeApplied($table) || !array_key_exists($filter::getId(), $apply_filters)) {
+            if (!array_key_exists($filter::getId(), $apply_filters) || !$filter::canBeApplied($table)) {
                 continue;
             }
             $filter_criteria = $filter::getCriteria($table, $apply_filters[$filter::getId()]);
