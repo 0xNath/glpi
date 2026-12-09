@@ -1941,4 +1941,22 @@ class SessionTest extends DbTestCase
         ]));
         $this->assertArrayNotHasKey($cookie_name, $_COOKIE);
     }
+
+    public function testGetCurrentProfileCacheAndInvalidation(): void
+    {
+        $this->login();
+
+        $p1 = \Session::getCurrentProfile();
+        $p2 = \Session::getCurrentProfile();
+        $this->assertNotSame($p1, $p2);
+        $this->assertSame($p1->getID(), $p2->getID());
+
+        // Mutating returned clone must not pollute cached profile.
+        $p1->fields['name'] = 'Mutated';
+        $this->assertNotSame('Mutated', \Session::getCurrentProfile()->fields['name']);
+
+        // Updating profile columns must invalidate cached profile immediately.
+        $this->updateItem(Profile::class, $p2->getID(), ['comment' => 'Updated comment']);
+        $this->assertSame('Updated comment', \Session::getCurrentProfile()->fields['comment']);
+    }
 }
