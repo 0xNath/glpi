@@ -1176,6 +1176,48 @@ PHP
             $this->assertSame(array_values(array_unique($activated_plugins)), array_values($activated_plugins));
         }
 
+        public function testIsActivatedUsesInMemoryStateDuringPostInit(): void
+        {
+            global $PLUGIN_HOOKS;
+
+            $original_hooks = $PLUGIN_HOOKS[\Glpi\Plugin\Hooks::POST_INIT] ?? null;
+            $was_active = null;
+            $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+            $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+
+            $PLUGIN_HOOKS[\Glpi\Plugin\Hooks::POST_INIT]['tester'] = static function () use (&$was_active): void {
+                $was_active = Plugin::isPluginActive('tester');
+            };
+
+            try {
+                $plugin = new Plugin();
+                $plugin->init();
+                $queries = array_slice(
+                    \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                    $before
+                );
+            } finally {
+                if ($prev_mode === null) {
+                    unset($_SESSION['glpi_use_mode']);
+                } else {
+                    $_SESSION['glpi_use_mode'] = $prev_mode;
+                }
+                if ($original_hooks === null) {
+                    unset($PLUGIN_HOOKS[\Glpi\Plugin\Hooks::POST_INIT]);
+                } else {
+                    $PLUGIN_HOOKS[\Glpi\Plugin\Hooks::POST_INIT] = $original_hooks;
+                }
+            }
+
+            $plugin_queries = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_plugins')
+            );
+            $this->assertTrue($was_active);
+            $this->assertCount(0, $plugin_queries);
+        }
+
         private function getPluginMock(array $options = [])
         {
             $plugin = new class extends Plugin {
