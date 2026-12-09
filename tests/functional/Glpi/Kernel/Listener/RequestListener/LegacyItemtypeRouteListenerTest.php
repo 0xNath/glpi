@@ -479,4 +479,37 @@ final class LegacyItemtypeRouteListenerTest extends TestCase
 
         return $mock;
     }
+
+    #[AllowMockObjectsWithoutExpectations]
+    public function testInactivePluginRouteSkipsControllerWithoutDbQuery(): void
+    {
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+
+        try {
+            $listener = new LegacyItemtypeRouteListener($this->getUrlMatcherMock());
+            $request = $this->createRequest('/plugins/nonexistentplugin/front/something.php');
+            $event = new RequestEvent($this->createMock(KernelInterface::class), $request, HttpKernelInterface::MAIN_REQUEST);
+
+            $listener->onKernelRequest($event);
+
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before
+            );
+            $plugin_queries = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_plugins')
+            );
+            self::assertNull($request->attributes->get('_controller'));
+            self::assertCount(0, $plugin_queries);
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
 }

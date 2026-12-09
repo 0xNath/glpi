@@ -302,28 +302,82 @@ class RuleCollection extends CommonDBTM
             $criteria = $this->getRuleListCriteria(['condition' => $condition]);
             $iterator = $DB->request($criteria);
 
+            $this->RuleList->list = [];
+
             if (count($iterator)) {
-                $this->RuleList->list = [];
-                $active_tab = Session::getActiveTab(static::class);
+                $rules = iterator_to_array($iterator, false);
+                $rule_class = static::getRuleClassName();
+                $sample_rule = $this->getRuleClass();
+                $can_batch = $sample_rule !== null
+                    && $sample_rule->getRuleCriteriaClass() === RuleCriteria::class
+                    && $sample_rule->getRuleActionClass() === RuleAction::class
+                    && (new ReflectionMethod($rule_class, 'getRuleWithCriteriasAndActions'))->class === Rule::class
+                    && (new ReflectionMethod($rule_class, 'getFromDB'))->class === CommonDBTM::class
+                    && (new ReflectionMethod($rule_class, 'post_getFromDB'))->class === CommonDBTM::class;
 
-                foreach ($iterator as $rule) {
-                    //For each rule, get a Rule object with all the criterias and actions
-                    $tempRule = $this->getRuleClass();
+                if ($can_batch) {
+                    $rule_ids = array_column($rules, 'id');
+                    $rule_fields = is_array($criteria['SELECT']) ? $DB->listFields(Rule::getTable()) : null;
 
-                    if (
-                        $tempRule->getRuleWithCriteriasAndActions(
-                            $rule["id"],
-                            (bool) $retrieve_criteria,
-                            (bool) $retrieve_action
-                        )
-                    ) {
-                        //Add the object to the list of rules
+                    $criterias_by_rule = [];
+                    if ($retrieve_criteria) {
+                        $crit_it = $DB->request([
+                            'FROM'  => RuleCriteria::getTable(),
+                            'WHERE' => [RuleCriteria::$items_id => $rule_ids],
+                            'ORDER' => 'id',
+                        ]);
+                        foreach ($crit_it as $crit_row) {
+                            $tmp = new RuleCriteria();
+                            $tmp->fields = $crit_row;
+                            $criterias_by_rule[$crit_row[RuleCriteria::$items_id]][] = $tmp;
+                        }
+                    }
+
+                    $actions_by_rule = [];
+                    if ($retrieve_action) {
+                        $act_it = $DB->request([
+                            'FROM'  => RuleAction::getTable(),
+                            'WHERE' => [RuleAction::$items_id => $rule_ids],
+                            'ORDER' => 'id',
+                        ]);
+                        foreach ($act_it as $act_row) {
+                            $tmp = new RuleAction();
+                            $tmp->fields = $act_row;
+                            $actions_by_rule[$act_row[RuleAction::$items_id]][] = $tmp;
+                        }
+                    }
+
+                    foreach ($rules as $rule) {
+                        $tempRule = $this->getRuleClass();
+                        $tempRule->fields = $rule_fields !== null ? array_intersect_key($rule, $rule_fields) : $rule;
+                        if ($retrieve_criteria) {
+                            $tempRule->criterias = $criterias_by_rule[$rule['id']] ?? [];
+                        }
+                        if ($retrieve_action) {
+                            $tempRule->actions = $actions_by_rule[$rule['id']] ?? [];
+                        }
                         $this->RuleList->list[] = $tempRule;
                     }
-                }
+                } else {
+                    foreach ($rules as $rule) {
+                        //For each rule, get a Rule object with all the criterias and actions
+                        $tempRule = $this->getRuleClass();
 
-                $this->RuleList->load = $need;
+                        if (
+                            $tempRule->getRuleWithCriteriasAndActions(
+                                $rule["id"],
+                                (bool) $retrieve_criteria,
+                                (bool) $retrieve_action
+                            )
+                        ) {
+                            //Add the object to the list of rules
+                            $this->RuleList->list[] = $tempRule;
+                        }
+                    }
+                }
             }
+
+            $this->RuleList->load = $need;
         }
     }
 

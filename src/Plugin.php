@@ -147,10 +147,28 @@ class Plugin extends CommonDBTM
     public static string $rightname = 'config';
 
     /**
+     * Indicates whether plugins have been booted.
+     */
+    private static bool $plugins_booted = false;
+
+    /**
      * Indicates whether plugins have been initialized.
      *
      */
     private static bool $plugins_initialized = false;
+
+    /**
+     * Bootable plugins rows (`ACTIVATED` and `TOBECONFIGURED`) fetched during `checkStates()`,
+     * consumed once by `bootPlugins()` to avoid a back-to-back duplicate query.
+     *
+     * @var array<int, array<string, mixed>>|null
+     */
+    private static ?array $bootable_plugins_cache = null;
+
+    /**
+     * Tracks whether `glpi_plugins` was modified while `checkStates()` was running.
+     */
+    private static bool $states_dirty = false;
 
     /**
      * Booted plugin list
@@ -180,6 +198,13 @@ class Plugin extends CommonDBTM
      * @var string[]
      */
     private static array $loaded_plugins = [];
+
+    /**
+     * Loaded translation domains indexed by language then plugin key.
+     *
+     * @var array<string, array<string, true>>
+     */
+    private static array $loaded_translation_domains = [];
 
     /**
      * Indicates whether the plugins execution is forced.
@@ -337,12 +362,19 @@ class Plugin extends CommonDBTM
             throw new RuntimeException('Booting plugins is forbidden when plugins execution is suspended.');
         }
 
+        self::$plugins_booted = false;
         self::$booted_plugins = [];
         self::$activated_plugins = [];
         self::$autoloaded_plugins = [];
         self::$loaded_plugins = [];
+        self::$loaded_translation_domains = [];
 
-        $plugins = $this->find(['state' => [self::ACTIVATED, self::TOBECONFIGURED]]);
+        if (self::$bootable_plugins_cache !== null) {
+            $plugins = self::$bootable_plugins_cache;
+            self::$bootable_plugins_cache = null;
+        } else {
+            $plugins = $this->find(['state' => [self::ACTIVATED, self::TOBECONFIGURED]]);
+        }
 
         foreach ($plugins as $plugin) {
             $plugin_key = $plugin['directory'];
@@ -384,6 +416,8 @@ class Plugin extends CommonDBTM
                 break; // priority to first found, do not boot the plugin again from another base dir
             }
         }
+
+        self::$plugins_booted = true;
     }
 
     /**
@@ -427,10 +461,10 @@ class Plugin extends CommonDBTM
             Plugin::load($plugin_key);
             Profiler::getInstance()->stop("{$plugin_key}:init");
         }
+        self::$plugins_initialized = true;
+
         // For plugins which require action after all plugin init
         Plugin::doHook(Hooks::POST_INIT);
-
-        self::$plugins_initialized = true;
     }
 
 
@@ -531,6 +565,10 @@ class Plugin extends CommonDBTM
             unset(self::$loaded_plugins[$key]);
         }
 
+        foreach (self::$loaded_translation_domains as $lang => $domains) {
+            unset(self::$loaded_translation_domains[$lang][$plugin_key]);
+        }
+
         // reset menu
         if (isset($_SESSION['glpimenu'])) {
             unset($_SESSION['glpimenu']);
@@ -603,6 +641,7 @@ class Plugin extends CommonDBTM
             }
         }
 
+        $has_translations = false;
         if ($mofile !== false) {
             $TRANSLATE->addTranslationFile(
                 'gettext',
@@ -610,6 +649,7 @@ class Plugin extends CommonDBTM
                 $plugin_key,
                 $coretrytoload
             );
+            $has_translations = true;
         }
 
         $plugin_folders = is_dir(GLPI_LOCAL_I18N_DIR) ? scandir(GLPI_LOCAL_I18N_DIR) : [];
@@ -632,13 +672,27 @@ class Plugin extends CommonDBTM
             // Load local PHP file if it exists
             if (file_exists($phpfile)) {
                 $TRANSLATE->addTranslationFile('phparray', $phpfile, $plugin_key, $coretrytoload);
+                $has_translations = true;
             }
 
             // Load local MO file if it exists -- keep last so it gets precedence
             if (file_exists($mofile)) {
                 $TRANSLATE->addTranslationFile('gettext', $mofile, $plugin_key, $coretrytoload);
+                $has_translations = true;
             }
         }
+
+        if ($has_translations) {
+            self::$loaded_translation_domains[$coretrytoload][$plugin_key] = true;
+        }
+    }
+
+    /**
+     * Check whether translation files have been loaded for a plugin and language.
+     */
+    public static function hasLoadedTranslations(string $plugin_key, string $lang): bool
+    {
+        return isset(self::$loaded_translation_domains[$lang][$plugin_key]);
     }
 
     /**
@@ -698,6 +752,9 @@ class Plugin extends CommonDBTM
     {
         global $CFG_GLPI, $DB;
 
+        self::$bootable_plugins_cache = null;
+        self::$states_dirty = false;
+
         if ($this->isPluginsExecutionSuspended()) {
             // Do not check plugins states when their execution is suspended.
             // Checking their state requires their `setup.php` file to be loaded, we do not want this to happen.
@@ -718,6 +775,7 @@ class Plugin extends CommonDBTM
                     'name'    => 'plugins_execution_mode',
                 ],
             );
+            Config::clearConfigurationCache('core');
 
             Event::log(
                 '',
@@ -732,11 +790,14 @@ class Plugin extends CommonDBTM
 
         $directories = [];
 
-        // Add known plugins to the check list
-        $condition = $scan_inactive_and_new_plugins ? [] : ['state' => self::ACTIVATED];
+        // Add known plugins to the check list.
+        // When not scanning, also fetch TOBECONFIGURED rows so `bootPlugins()` can reuse this query.
+        $condition = $scan_inactive_and_new_plugins ? [] : ['state' => [self::ACTIVATED, self::TOBECONFIGURED]];
         $known_plugins = $this->find($condition);
         foreach ($known_plugins as $plugin) {
-            $directories[] = $plugin['directory'];
+            if ($scan_inactive_and_new_plugins || (int) $plugin['state'] === self::ACTIVATED) {
+                $directories[] = $plugin['directory'];
+            }
         }
 
         if ($scan_inactive_and_new_plugins) {
@@ -753,6 +814,10 @@ class Plugin extends CommonDBTM
         // Check all directories from the checklist
         foreach ($directories as $directory) {
             $this->checkPluginState($directory, $scan_inactive_and_new_plugins, $known_plugins_rows[$directory] ?? null);
+        }
+
+        if (!$scan_inactive_and_new_plugins && !self::$states_dirty) {
+            self::$bootable_plugins_cache = $known_plugins;
         }
     }
 
@@ -869,6 +934,7 @@ class Plugin extends CommonDBTM
                         'id' => $plugin->fields['id'],
                     ]
                 );
+                self::resetBootablePluginsCache();
 
                 $this->unload($plugin_key);
 
@@ -909,6 +975,7 @@ class Plugin extends CommonDBTM
                     'directory' => $plugin_key,
                 ] + $information
             );
+            self::resetBootablePluginsCache();
             return;
         }
 
@@ -951,6 +1018,7 @@ class Plugin extends CommonDBTM
                     'id' => $plugin->fields['id'],
                 ]
             );
+            self::resetBootablePluginsCache();
 
             $this->unload($plugin_key);
 
@@ -969,6 +1037,7 @@ class Plugin extends CommonDBTM
                     'id' => $plugin->fields['id'],
                 ]
             );
+            self::resetBootablePluginsCache();
             return;
         }
 
@@ -988,6 +1057,7 @@ class Plugin extends CommonDBTM
                         'id' => $plugin->fields['id'],
                     ]
                 );
+                self::resetBootablePluginsCache();
                 return;
             } elseif ((int) $plugin->fields['state'] !== self::TOBECONFIGURED && !$is_config_ok) {
                 // Add TOBECONFIGURED state if configuration is required
@@ -1007,6 +1077,7 @@ class Plugin extends CommonDBTM
                         'id' => $plugin->fields['id'],
                     ]
                 );
+                self::resetBootablePluginsCache();
                 return;
             }
         }
@@ -1057,6 +1128,7 @@ class Plugin extends CommonDBTM
                     'id' => $plugin->fields['id'],
                 ]
             );
+            self::resetBootablePluginsCache();
 
             $this->unload($plugin_key);
 
@@ -1372,6 +1444,9 @@ class Plugin extends CommonDBTM
                 $this->update(['id'    => $ID,
                     'state' => self::ACTIVATED,
                 ]);
+                if (!in_array($this->fields['directory'], self::$activated_plugins, true)) {
+                    self::$activated_plugins[] = $this->fields['directory'];
+                }
 
                 $this->resetHookableCacheEntries($this->fields['directory']);
 
@@ -1557,8 +1632,8 @@ class Plugin extends CommonDBTM
      */
     public function isActivated($directory)
     {
-        if (!self::$plugins_initialized) {
-            // `$activated_plugins` content will not be reliable until plugins have been initialized.
+        if (!self::$plugins_booted && !self::$plugins_initialized) {
+            // `$activated_plugins` content will not be reliable until plugins have been booted or initialized.
             // In this case, plugins states have to be fetched from DB.
             $self = new self();
             return $self->getFromDBbyDir($directory)
@@ -2811,7 +2886,7 @@ class Plugin extends CommonDBTM
             'nosearch'           => true,
             'datatype'           => 'specific',
             'noremove'           => true,
-            'additionalfields'   => ['directory'],
+            'additionalfields'   => ['directory', 'state', 'name', 'version'],
         ];
 
         return $tab;
@@ -2841,7 +2916,17 @@ class Plugin extends CommonDBTM
                 $ID = $values[$field];
 
                 $plugin = new self();
-                $plugin->getFromDB($ID);
+                if (isset($values['directory'], $values['state'], $values['name'], $values['version'])) {
+                    $plugin->fields = [
+                        'id'        => $ID,
+                        'directory' => $values['directory'],
+                        'state'     => $values['state'],
+                        'name'      => $values['name'],
+                        'version'   => $values['version'],
+                    ];
+                } else {
+                    $plugin->getFromDB($ID);
+                }
 
                 $directory = $plugin->fields['directory'];
                 $state = (int) $plugin->fields['state'];
@@ -3373,5 +3458,32 @@ class Plugin extends CommonDBTM
     public static function forcePluginsExecution(bool $force): void
     {
         self::$force_plugins_execution = $force;
+    }
+
+    /**
+     * Reset cached bootable plugins rows fetched by `checkStates()`.
+     */
+    public static function resetBootablePluginsCache(): void
+    {
+        self::$bootable_plugins_cache = null;
+        self::$states_dirty = true;
+    }
+
+    public function post_addItem()
+    {
+        parent::post_addItem();
+        self::resetBootablePluginsCache();
+    }
+
+    public function post_updateItem($history = true)
+    {
+        parent::post_updateItem($history);
+        self::resetBootablePluginsCache();
+    }
+
+    public function post_purgeItem()
+    {
+        parent::post_purgeItem();
+        self::resetBootablePluginsCache();
     }
 }

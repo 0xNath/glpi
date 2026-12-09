@@ -39,6 +39,7 @@ use CartridgeItem;
 use Change;
 use CommonDBTM;
 use Computer;
+use Config;
 use Consumable;
 use ConsumableItem;
 use DateTime;
@@ -62,6 +63,8 @@ use Item_Devices;
 use Item_DeviceSimcard;
 use Laminas\I18n\Translator\Translator;
 use Log;
+use NotificationEvent;
+use NotificationTarget;
 use Monolog\Level;
 use Monolog\Logger;
 use Monolog\LogRecord;
@@ -81,6 +84,7 @@ use Software;
 use SoftwareLicense;
 use Throwable;
 use Ticket;
+use User;
 
 // Main GLPI test case. All tests should extend this class.
 
@@ -543,10 +547,16 @@ class GLPITestCase extends TestCase
 
         // Statics values
         Log::$use_queue = false;
+        Plugin::resetBootablePluginsCache();
+        Config::clearConfigurationCache();
         CommonDBTM::clearSearchOptionCache();
         SearchOption::clearSearchOptionCache();
         Dropdown::resetItemtypesStaticCache();
         Session::clearEntitiesCountCache();
+        Session::clearCurrentProfileCache();
+        User::clearNicknameCache();
+        NotificationTarget::resetTargetCache();
+        NotificationEvent::resetEventsCache();
 
         // Reboot assets definitions
         AssetDefinitionManager::unsetInstance();

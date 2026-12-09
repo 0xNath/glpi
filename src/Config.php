@@ -108,6 +108,18 @@ class Config extends CommonDBTM
      */
     private static bool $loaded = false;
 
+    /**
+     * In-memory cache of configuration values indexed by context and name.
+     *
+     * @var array<string, array<string, ?string>>
+     */
+    private static array $values_cache = [];
+
+    /**
+     * Indicates whether all contexts from `glpi_configs` have been loaded into `$values_cache`.
+     */
+    private static bool $all_contexts_cached = false;
+
     public static function getTypeName($nb = 0)
     {
         return __('Setup');
@@ -1350,23 +1362,50 @@ class Config extends CommonDBTM
     {
         global $DB;
 
-        $query = [
-            'FROM'   => self::getTable(),
-            'WHERE'  => [
-                'context'   => $context,
-            ],
-        ];
+        $context = (string) $context;
 
-        if (count($names) > 0) {
-            $query['WHERE']['name'] = $names;
+        if (!array_key_exists($context, self::$values_cache)) {
+            if (self::$all_contexts_cached) {
+                return [];
+            }
+
+            $iterator = $DB->request([
+                'FROM'   => self::getTable(),
+                'WHERE'  => [
+                    'context'   => $context,
+                ],
+            ]);
+            self::$values_cache[$context] = [];
+            foreach ($iterator as $line) {
+                self::$values_cache[$context][$line['name']] = $line['value'];
+            }
         }
 
-        $iterator = $DB->request($query);
+        $context_values = self::$values_cache[$context];
+        if (count($names) === 0) {
+            return $context_values;
+        }
+
         $result = [];
-        foreach ($iterator as $line) {
-            $result[$line['name']] = $line['value'];
+        foreach ($names as $name) {
+            if (array_key_exists($name, $context_values)) {
+                $result[$name] = $context_values[$name];
+            }
         }
         return $result;
+    }
+
+    /**
+     * Clear in-memory configuration values cache for a given context, or all contexts when null.
+     */
+    public static function clearConfigurationCache(?string $context = null): void
+    {
+        if ($context === null) {
+            self::$values_cache = [];
+        } else {
+            unset(self::$values_cache[$context]);
+        }
+        self::$all_contexts_cached = false;
     }
 
 
@@ -1421,12 +1460,15 @@ class Config extends CommonDBTM
 
         $values = [];
         $allowed_context = ['core', 'inventory'];
+        self::$values_cache = [];
         foreach ($iterator as $row) {
+            self::$values_cache[$row['context']][$row['name']] = $row['value'];
             if (!in_array($row['context'], $allowed_context)) {
                 continue;
             }
             $values[$row['name']] = $row['value'];
         }
+        self::$all_contexts_cached = true;
 
         // Merge per key to preserve the ConfigContainer object backing $CFG_GLPI.
         foreach ($values as $name => $value) {
@@ -1722,12 +1764,18 @@ class Config extends CommonDBTM
 
     public function post_addItem()
     {
+        self::clearConfigurationCache($this->fields['context']);
         $this->logConfigChange($this->fields['context'], $this->fields['name'], (string) $this->fields['value'], '');
     }
 
     public function post_updateItem($history = true)
     {
         global $CFG_GLPI, $DB;
+
+        self::clearConfigurationCache($this->fields['context']);
+        if (isset($this->oldvalues['context'])) {
+            self::clearConfigurationCache($this->oldvalues['context']);
+        }
         // Check if password expiration mechanism has been activated
         if (
             $this->fields['name'] == 'password_expiration_delay'
@@ -1797,6 +1845,7 @@ class Config extends CommonDBTM
 
     public function post_purgeItem()
     {
+        self::clearConfigurationCache($this->fields['context']);
         $this->logConfigChange($this->fields['context'], $this->fields['name'], '', (string) $this->fields['value']);
     }
 

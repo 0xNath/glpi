@@ -226,11 +226,19 @@ class DBmysql
     private DBmysqlIterator $iterator;
 
     /**
-     * Cached list fo tables.
+     * Cached table existence map (`table_name => exists`).
      *
+     * @var array<string, bool>
      * @see self::tableExists()
      */
     private array $table_cache = [];
+
+    /**
+     * Indicates whether all `glpi_%` tables have been fetched into `$this->table_cache`.
+     *
+     * @see self::tableExists()
+     */
+    private bool $all_glpi_tables_cached = false;
 
     /**
      * Cached list of fields.
@@ -409,6 +417,10 @@ class DBmysql
                 );
             }
             $this->affected_rows = (int) $this->dbh->affected_rows;
+
+            if (preg_match('/^\s*(ALTER|CREATE|DROP|RENAME)\s+/i', $query) === 1) {
+                $this->clearSchemaCache();
+            }
         }
 
         $duration = (microtime(true) - $start_time) * 1000;
@@ -1145,30 +1157,45 @@ class DBmysql
      **/
     public function tableExists($tablename, $usecache = true)
     {
-
-        if (!$this->cache_disabled && $usecache && in_array($tablename, $this->table_cache)) {
-            return true;
+        if (!$this->cache_disabled && $usecache) {
+            if (array_key_exists($tablename, $this->table_cache)) {
+                return $this->table_cache[$tablename];
+            }
+            if ($this->all_glpi_tables_cached && str_starts_with($tablename, 'glpi_')) {
+                return false;
+            }
         }
 
-        // Retrieve all tables if cache is empty but enabled, in order to fill cache
-        // with all known tables
-        $retrieve_all = !$this->cache_disabled && $this->table_cache === [];
+        // Retrieve all `glpi_%` tables on first cached lookup to warm the cache in a single query.
+        $retrieve_all = !$this->cache_disabled
+            && $usecache
+            && !$this->all_glpi_tables_cached
+            && str_starts_with($tablename, 'glpi_');
 
-        $result = $this->listTables($retrieve_all ? 'glpi\_%' : $tablename);
+        $pattern = $retrieve_all
+            ? 'glpi\_%'
+            : str_replace(['\\', '%', '_'], ['\\\\', '\%', '\_'], $tablename);
+
+        $result = $this->listTables($pattern);
         $found_tables = [];
         foreach ($result as $data) {
-            $found_tables[] = $data['TABLE_NAME'];
+            $found_tables[$data['TABLE_NAME']] = true;
         }
+
+        $exists = isset($found_tables[$tablename]);
 
         if (!$this->cache_disabled) {
-            $this->table_cache = array_unique(array_merge($this->table_cache, $found_tables));
+            foreach ($found_tables as $found_table => $_) {
+                $this->table_cache[$found_table] = true;
+            }
+            if ($retrieve_all) {
+                $this->all_glpi_tables_cached = true;
+            } else {
+                $this->table_cache[$tablename] = $exists;
+            }
         }
 
-        if (in_array($tablename, $found_tables)) {
-            return true;
-        }
-
-        return false;
+        return $exists;
     }
 
     /**
@@ -1880,6 +1907,7 @@ class DBmysql
     public function clearSchemaCache()
     {
         $this->table_cache = [];
+        $this->all_glpi_tables_cached = false;
         $this->field_cache = [];
     }
 
@@ -2202,6 +2230,7 @@ class DBmysql
             $profile_query_num = $this->statement_profile_queries[$stmt] ?? null;
             if ($profile_query_num !== null) {
                 unset($this->statement_profile_queries[$stmt]);
+                Profile::getCurrent()->setSQLQueryRows($profile_query_num, (int) $res->num_rows);
                 if ($warnings !== '') {
                     Profile::getCurrent()->addSQLQueryWarnings($profile_query_num, $warnings);
                 }

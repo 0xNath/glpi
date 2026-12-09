@@ -1176,6 +1176,110 @@ PHP
             $this->assertSame(array_values(array_unique($activated_plugins)), array_values($activated_plugins));
         }
 
+        public function testIsActivatedUsesInMemoryStateDuringPostInit(): void
+        {
+            global $PLUGIN_HOOKS;
+
+            $original_hooks = $PLUGIN_HOOKS[\Glpi\Plugin\Hooks::POST_INIT] ?? null;
+            $was_active = null;
+            $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+            $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+
+            $PLUGIN_HOOKS[\Glpi\Plugin\Hooks::POST_INIT]['tester'] = static function () use (&$was_active): void {
+                $was_active = Plugin::isPluginActive('tester');
+            };
+
+            try {
+                $plugin = new Plugin();
+                $plugin->init();
+                $queries = array_slice(
+                    \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                    $before
+                );
+            } finally {
+                if ($prev_mode === null) {
+                    unset($_SESSION['glpi_use_mode']);
+                } else {
+                    $_SESSION['glpi_use_mode'] = $prev_mode;
+                }
+                if ($original_hooks === null) {
+                    unset($PLUGIN_HOOKS[\Glpi\Plugin\Hooks::POST_INIT]);
+                } else {
+                    $PLUGIN_HOOKS[\Glpi\Plugin\Hooks::POST_INIT] = $original_hooks;
+                }
+            }
+
+            $plugin_queries = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_plugins')
+            );
+            $this->assertTrue($was_active);
+            $this->assertCount(0, $plugin_queries);
+        }
+
+        public function testBootPluginsReusesCheckStatesQuery(): void
+        {
+            $plugin = new class extends Plugin {
+                public int $find_calls = 0;
+
+                public function find($condition = [], $order = [], $limit = null)
+                {
+                    $this->find_calls++;
+                    return parent::find($condition, $order, $limit);
+                }
+            };
+
+            $plugin->checkStates(false);
+            $this->assertSame(1, $plugin->find_calls);
+
+            // Consumes cached rows from checkStates() without a second DB query.
+            $plugin->bootPlugins();
+            $this->assertSame(1, $plugin->find_calls);
+
+            // One-shot cache is now empty: a second bootPlugins() hits DB again.
+            $plugin->bootPlugins();
+            $this->assertSame(2, $plugin->find_calls);
+        }
+
+        public function testGetSpecificValueToDisplayHydratesFromSearchValuesWithoutDbQuery(): void
+        {
+            $plugin = new Plugin();
+            $this->assertTrue($plugin->getFromDBbyDir('tester'));
+
+            $expected = Plugin::getSpecificValueToDisplay('id', $plugin->getID());
+
+            $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+            $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+
+            try {
+                $actual = Plugin::getSpecificValueToDisplay('id', [
+                    'id'        => $plugin->getID(),
+                    'directory' => $plugin->fields['directory'],
+                    'state'     => $plugin->fields['state'],
+                    'name'      => $plugin->fields['name'],
+                    'version'   => $plugin->fields['version'],
+                ]);
+                $queries = array_slice(
+                    \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                    $before
+                );
+                $plugin_queries = array_filter(
+                    $queries,
+                    static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_plugins')
+                );
+                $this->assertSame($expected, $actual);
+                $this->assertCount(0, $plugin_queries);
+            } finally {
+                if ($prev_mode === null) {
+                    unset($_SESSION['glpi_use_mode']);
+                } else {
+                    $_SESSION['glpi_use_mode'] = $prev_mode;
+                }
+            }
+        }
+
         private function getPluginMock(array $options = [])
         {
             $plugin = new class extends Plugin {

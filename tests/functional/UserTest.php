@@ -3701,4 +3701,29 @@ class UserTest extends DbTestCase
             $_SESSION['glpiactiveprofile'][$name] = $rights[$name] ?? 0;
         }
     }
+
+    public function testGetAnonymizedNameForUserMemoizesAndInvalidatesNickname(): void
+    {
+        $this->login();
+        $eid = $this->getTestRootEntity(true);
+        $this->updateItem(\Entity::class, $eid, [
+            'anonymize_support_agents' => \Entity::ANONYMIZE_USE_NICKNAME,
+        ]);
+
+        $user = $this->createItem(User::class, [
+            'name'     => 'nick_cache_user_' . bin2hex(random_bytes(4)),
+            'nickname' => 'nick_a',
+        ]);
+
+        $this->assertSame('nick_a', User::getAnonymizedNameForUser($user->getID(), $eid));
+        $this->assertSame('', User::getAnonymizedNameForUser(0, $eid));
+
+        // Updating nickname must invalidate cache immediately.
+        $this->updateItem(User::class, $user->getID(), ['nickname' => 'nick_b']);
+        $this->assertSame('nick_b', User::getAnonymizedNameForUser($user->getID(), $eid));
+
+        // Purging user must invalidate cache immediately.
+        $this->deleteItem(User::class, $user->getID(), true);
+        $this->assertSame('', User::getAnonymizedNameForUser($user->getID(), $eid));
+    }
 }

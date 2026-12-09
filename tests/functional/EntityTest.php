@@ -769,6 +769,47 @@ class EntityTest extends DbTestCase
         }
     }
 
+    public function testGetUsedConfigCachesNullValues(): void
+    {
+        global $GLPI_CACHE;
+
+        $this->login();
+
+        $root_id = getItemByTypeName('Entity', '_test_root_entity', true);
+        $child_id = getItemByTypeName('Entity', '_test_child_1', true);
+
+        $entity = new Entity();
+        $this->assertTrue($entity->update(['id' => $root_id, 'admin_email' => '']));
+        $this->assertTrue($entity->update(['id' => $child_id, 'admin_email' => '']));
+
+        $original_cache = $GLPI_CACHE;
+        $GLPI_CACHE = new class (new ArrayAdapter()) extends SimpleCache {
+            public int $set_multiple_calls = 0;
+
+            public function setMultiple($values, $ttl = null): bool
+            {
+                $this->set_multiple_calls++;
+                return parent::setMultiple($values, $ttl);
+            }
+        };
+
+        try {
+            $this->assertSame('', Entity::getUsedConfig('admin_email', $child_id, '', ''));
+            $this->assertSame(1, $GLPI_CACHE->set_multiple_calls);
+
+            // Second call must hit cache even though the stored value is null.
+            $this->assertSame('', Entity::getUsedConfig('admin_email', $child_id, '', ''));
+            $this->assertSame(1, $GLPI_CACHE->set_multiple_calls);
+
+            // Updating root invalidates descendant cache immediately.
+            $this->assertTrue($entity->update(['id' => $root_id, 'admin_email' => 'root@example.com']));
+            $this->assertSame('root@example.com', Entity::getUsedConfig('admin_email', $child_id, '', ''));
+            $this->assertSame(2, $GLPI_CACHE->set_multiple_calls);
+        } finally {
+            $GLPI_CACHE = $original_cache;
+        }
+    }
+
     public function testGetUsedConfigAfterEntityMove(): void
     {
         $this->login();

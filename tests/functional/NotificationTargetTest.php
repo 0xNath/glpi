@@ -988,4 +988,42 @@ class NotificationTargetTest extends DbTestCase
 
         return $notification->getID();
     }
+
+    public function testTargetCacheInvalidationAndEventNameMemoization(): void
+    {
+        $this->login();
+        $root_id = $this->getTestRootEntity(true);
+
+        // Warm target cache via first instantiation.
+        $target1 = NotificationTarget::getInstanceByType(Ticket::class, '', ['entities_id' => $root_id]);
+        $this->assertInstanceOf(NotificationTarget::class, $target1);
+
+        // Create a new profile and notify group; cache must invalidate immediately.
+        $new_profile = $this->createItem(Profile::class, ['name' => 'NotifCacheProfile', 'interface' => 'central']);
+        $new_group = $this->createItem(Group::class, [
+            'name'         => 'NotifCacheGroup',
+            'entities_id'  => $root_id,
+            'is_usergroup' => 1,
+            'is_notify'    => 1,
+        ]);
+
+        $target2 = NotificationTarget::getInstanceByType(Ticket::class, '', ['entities_id' => $root_id]);
+        $this->assertContains(
+            'Profile: NotifCacheProfile',
+            $target2->notification_targets_labels[Notification::PROFILE_TYPE] ?? []
+        );
+        $this->assertContains(
+            'Group: NotifCacheGroup',
+            $target2->notification_targets_labels[Notification::GROUP_TYPE] ?? []
+        );
+
+        // Repeated getEventName() calls should return consistent translated event names.
+        $this->assertSame(
+            \NotificationEvent::getEventName(Ticket::class, 'new'),
+            \NotificationEvent::getEventName(Ticket::class, 'new')
+        );
+        $this->assertNotSame(NOT_AVAILABLE, \NotificationEvent::getEventName(Ticket::class, 'new'));
+        $this->assertGreaterThan(0, $new_profile->getID());
+        $this->assertGreaterThan(0, $new_group->getID());
+    }
 }

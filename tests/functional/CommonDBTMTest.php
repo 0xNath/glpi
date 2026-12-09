@@ -3062,4 +3062,35 @@ class CommonDBTMTest extends DbTestCase
 
         $this->assertEquals($expected_result, $template->can($template->getID(), CREATE, $input));
     }
+
+    public function testPluginForwardEntityDoesNotMutateOrLeakStaticProperty(): void
+    {
+        $this->login();
+
+        $supplier = $this->createItem(\Supplier::class, [
+            'name'        => 'Forward entity test supplier',
+            'entities_id' => $this->getTestRootEntity(true),
+        ]);
+
+        $prop = new \ReflectionProperty(CommonDBTM::class, 'plugins_forward_entity');
+        $original_plugins_forward = $prop->getValue();
+
+        try {
+            CommonDBTM::addForwardEntity(\Supplier::class, Document_Item::class);
+            CommonDBTM::addForwardEntity(\Supplier::class, Document_Item::class);
+
+            for ($i = 1; $i <= 3; $i++) {
+                $this->updateItem(\Supplier::class, $supplier->getID(), [
+                    'name' => "Forward entity test supplier {$i}",
+                ]);
+            }
+
+            $forward_prop = new \ReflectionProperty(CommonDBTM::class, 'forward_entity_to');
+            $this->assertSame([], $forward_prop->getValue());
+            $this->assertTrue(\Supplier::isEntityForwardTo(Document_Item::class));
+            $this->assertFalse(\Location::isEntityForwardTo(Document_Item::class));
+        } finally {
+            $prop->setValue(null, $original_plugins_forward);
+        }
+    }
 }

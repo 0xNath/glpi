@@ -153,9 +153,11 @@ class Event extends CommonDBTM
 
             Toolbox::logInFile("event", $full_message);
         }
-        $added = new self();
-        $added->getFromDB($id);
-        Webhook::raise('new', $added);
+        if (Webhook::hasActiveWebhooks('new', self::class)) {
+            $added = new self();
+            $added->getFromDB($id);
+            Webhook::raise('new', $added);
+        }
     }
 
     /**

@@ -275,9 +275,12 @@ class FrontEndAssetsExtension extends AbstractExtension
 
         // Compute available translation domains
         $locales_domains = ['glpi' => GLPI_VERSION];
+        $language = Session::getLanguage();
         $plugins = Plugin::getPlugins();
         foreach ($plugins as $plugin) {
-            $locales_domains[$plugin] = Plugin::getPluginFilesVersion($plugin);
+            if (Plugin::hasLoadedTranslations($plugin, $language)) {
+                $locales_domains[$plugin] = Plugin::getPluginFilesVersion($plugin);
+            }
         }
 
         $script = "
