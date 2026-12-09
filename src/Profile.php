@@ -261,6 +261,8 @@ class Profile extends CommonDBTM implements LinkableToTilesInterface
     {
         global $DB;
 
+        NotificationTarget::resetTargetCache();
+
         if ($this->profileRight !== []) {
             // Delegate custom assets specific rights handling to `AssetDefinitionManager`.
             $definitions = AssetDefinitionManager::getInstance()->getDefinitions();
@@ -318,6 +320,8 @@ class Profile extends CommonDBTM implements LinkableToTilesInterface
     {
         global $DB;
 
+        NotificationTarget::resetTargetCache();
+
         ProfileRight::fillProfileRights($this->fields['id']);
         if ($this->profileRight !== []) {
             // Delegate custom assets specific rights handling to `AssetDefinitionManager`.
@@ -349,6 +353,7 @@ class Profile extends CommonDBTM implements LinkableToTilesInterface
 
     public function cleanDBonPurge()
     {
+        NotificationTarget::resetTargetCache();
         $this->deleteChildrenAndRelationsFromDb(
             [
                 KnowbaseItem_Profile::class,
