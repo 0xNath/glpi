@@ -262,6 +262,8 @@ class DBmysql
      */
     private bool $must_unsanitize_data = false;
     private int $affected_rows = 0;
+    private ?int $last_errno = null;
+    private ?string $last_error = null;
 
     /**
      * Constructor / Connect to the MySQL Database
@@ -299,6 +301,8 @@ class DBmysql
     {
         $this->flushStatementPool();
         $this->connected = false;
+        $this->last_errno = null;
+        $this->last_error = null;
 
         // Do not trigger errors nor throw exceptions at PHP level
         // as we already extract error and log while fetching result.
@@ -398,6 +402,8 @@ class DBmysql
         ];
 
         $start_time = microtime(true);
+        $this->last_errno = null;
+        $this->last_error = null;
 
         $this->checkForDeprecatedTableOptions($query);
         $this->checkForDDLInsideTransaction($query);
@@ -412,13 +418,16 @@ class DBmysql
         } else {
             $res = $this->dbh->query($query);
             if (!$res) {
+                $this->last_errno = $this->dbh->errno;
+                $this->last_error = $this->dbh->error;
                 throw new QueryException(
                     sprintf(
                         'MySQL query error: %s (%d) in SQL query "%s".',
                         $this->dbh->error,
                         $this->dbh->errno,
                         $query
-                    )
+                    ),
+                    $this->dbh->errno
                 );
             }
             $this->affected_rows = (int) $this->dbh->affected_rows;
@@ -490,15 +499,20 @@ class DBmysql
      */
     public function prepare($query)
     {
+        $this->last_errno = null;
+        $this->last_error = null;
         $res = $this->dbh->prepare($query);
         if (!$res) {
+            $this->last_errno = $this->dbh->errno;
+            $this->last_error = $this->dbh->error;
             throw new StatementException(
                 sprintf(
                     'MySQL prepare error: %s (%d) in SQL query "%s".',
                     $this->dbh->error,
                     $this->dbh->errno,
                     $query
-                )
+                ),
+                $this->dbh->errno
             );
         }
         // Some subclasses wrap an existing mysqli handle without calling
@@ -963,7 +977,9 @@ class DBmysql
      */
     public function errno()
     {
-        return $this->dbh->errno;
+        return ($this->last_errno !== null && $this->last_errno !== 0)
+            ? $this->last_errno
+            : $this->dbh->errno;
     }
 
     /**
@@ -973,7 +989,9 @@ class DBmysql
      */
     public function error()
     {
-        return $this->dbh->error;
+        return ($this->last_error !== null && $this->last_error !== '')
+            ? $this->last_error
+            : $this->dbh->error;
     }
 
     /**
@@ -984,6 +1002,8 @@ class DBmysql
     public function close()
     {
         $this->flushStatementPool();
+        $this->last_errno = null;
+        $this->last_error = null;
         if ($this->connected && isset($this->dbh)) {
             return $this->dbh->close();
         }
@@ -2190,11 +2210,15 @@ class DBmysql
         ];
 
         $start_time = microtime(true);
+        $this->last_errno = null;
+        $this->last_error = null;
 
         if ($params !== null) {
             $this->bindStatementParams($stmt, $params, $types);
         }
         if (!$stmt->execute()) {
+            $this->last_errno = $stmt->errno ?: $this->dbh->errno;
+            $this->last_error = $stmt->error !== '' ? $stmt->error : $this->dbh->error;
             throw new StatementException(
                 sprintf(
                     'MySQL statement error: %s (%d) in SQL query "%s".',
@@ -2273,6 +2297,11 @@ class DBmysql
             $res = $this->getStatementResult($stmt);
         } catch (\Throwable $e) {
             if ($this->connected) {
+                $this->last_errno ??= ($stmt->errno ?: $this->dbh->errno) ?: null;
+                if ($this->last_error === null || $this->last_error === '') {
+                    $err = $stmt->error !== '' ? $stmt->error : $this->dbh->error;
+                    $this->last_error = $err !== '' ? $err : null;
+                }
                 @$stmt->close();
             }
             throw $e;
@@ -2302,6 +2331,8 @@ class DBmysql
             @$stmt->close();
             return;
         }
+
+        @$stmt->free_result();
 
         if (count($this->statement_pool) >= self::MAX_POOLED_STATEMENTS) {
             $oldest_key = array_key_first($this->statement_pool);

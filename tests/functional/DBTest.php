@@ -667,13 +667,38 @@ class DBTest extends GLPITestCase
             $this->assertSame(['t' => '1', 'f' => '0', 's' => 'str_obj'], $bound_row);
             $bool_stmt->close();
 
-            // Non-scalar / non-Stringable values (e.g. array) must throw StatementException instead of inserting "Array".
+            // Non-scalar / non-Stringable values (e.g. array, stdClass) must throw StatementException instead of inserting "Array".
             $bad_stmt = $db->prepare('SELECT ? AS `bad`');
             try {
-                $this->expectException(StatementException::class);
-                $db->executeStatement($bad_stmt, [['unexpected_array']]);
+                foreach ([['unexpected_array'], new \stdClass()] as $bad_param) {
+                    try {
+                        $db->executeStatement($bad_stmt, [$bad_param]);
+                        $this->fail('Expected StatementException for non-scalar bound parameter');
+                    } catch (StatementException $e) {
+                        $this->assertStringContainsString('Invalid parameter of type', $e->getMessage());
+                    }
+                }
             } finally {
                 @$bad_stmt->close();
+            }
+
+            // Pooled statement execution failures must preserve $db->errno() and $e->getCode() even after @$stmt->close().
+            $drop_tbl = 'glpi_stmt_pool_drop_' . bin2hex(random_bytes(4));
+            $db2 = new \DB();
+            try {
+                $db2->doQuery(sprintf('CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL PRIMARY KEY) ENGINE=InnoDB', $drop_tbl));
+                $this->assertSame(0, $db->request(['FROM' => $drop_tbl])->count()); // pools SELECT * FROM $drop_tbl on $db
+                $db2->doQuery(sprintf('DROP TABLE `%s`', $drop_tbl)); // drop on $db2 without clearing $db's pool
+                try {
+                    $db->request(['FROM' => $drop_tbl]);
+                    $this->fail('Expected StatementException (1146) when pooled table was dropped');
+                } catch (StatementException $e) {
+                    $this->assertSame(1146, $e->getCode());
+                    $this->assertSame(1146, $db->errno(), 'Closing failed pooled statement must not wipe $db->errno() to 0');
+                }
+            } finally {
+                $db2->doQuery(sprintf('DROP TABLE IF EXISTS `%s`', $drop_tbl));
+                $db2->close();
             }
         } finally {
             $db->close();
