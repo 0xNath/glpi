@@ -62,6 +62,7 @@ use function Safe\preg_split;
  **/
 class DBmysql
 {
+    private const MAX_POOLED_STATEMENTS = 64;
     /**
      * Database Host - string or Array of string (round-robin)
      *
@@ -223,6 +224,13 @@ class DBmysql
      */
     private ?WeakMap $statement_profile_queries = null;
 
+    /**
+     * Bounded checkout/checkin LRU pool of prepared statements for internal atomic executions.
+     *
+     * @var array<string, mysqli_stmt>
+     */
+    private array $statement_pool = [];
+
     private DBmysqlIterator $iterator;
 
     /**
@@ -289,6 +297,7 @@ class DBmysql
      */
     public function connect($choice = null)
     {
+        $this->flushStatementPool();
         $this->connected = false;
 
         // Do not trigger errors nor throw exceptions at PHP level
@@ -394,13 +403,9 @@ class DBmysql
         $this->checkForDDLInsideTransaction($query);
 
         if ($is_stmt) {
-            $stmt = $this->prepare($query);
-            $this->executeStatement($stmt, $params);
-            $this->affected_rows = (int) $stmt->affected_rows;
-
-            // getStatementResult() returns a mysqli_result for SELECT queries, and
+            // executePreparedQuery() returns a mysqli_result for SELECT queries, and
             // false for queries that do not produce a result set (add/delete/update).
-            $res = $this->getStatementResult($stmt);
+            $res = $this->executePreparedQuery($query, $params, true);
             if ($res === false) {
                 $res = true;
             }
@@ -978,6 +983,7 @@ class DBmysql
      */
     public function close()
     {
+        $this->flushStatementPool();
         if ($this->connected && isset($this->dbh)) {
             return $this->dbh->close();
         }
@@ -1233,6 +1239,7 @@ class DBmysql
     public function disableTableCaching()
     {
         $this->cache_disabled = true;
+        $this->flushStatementPool();
     }
 
     /**
@@ -1373,9 +1380,7 @@ class DBmysql
     public function insert($table, $params)
     {
         $query = $this->buildInsert($table, $params);
-        $stmt = $this->prepare($query->getQuery());
-        $this->executeStatement($stmt, $query->getParams());
-        $this->affected_rows = (int) $stmt->affected_rows;
+        $this->executePreparedQuery($query->getQuery(), $query->getParams(), true);
         return true;
     }
 
@@ -1495,9 +1500,7 @@ class DBmysql
     public function update($table, $params, $where, array $joins = [])
     {
         $query = $this->buildUpdate($table, $params, $where, $joins);
-        $stmt = $this->prepare($query->getQuery());
-        $this->executeStatement($stmt, $query->getParams());
-        $this->affected_rows = (int) $stmt->affected_rows;
+        $this->executePreparedQuery($query->getQuery(), $query->getParams(), true);
         return true;
     }
 
@@ -1516,9 +1519,7 @@ class DBmysql
     public function updateOrInsert($table, $params, $where, $onlyone = true)
     {
         $query = $this->buildUpdateOrInsert($table, $params, $where, $onlyone);
-        $stmt = $this->prepare($query->getQuery());
-        $this->executeStatement($stmt, $query->getParams());
-        $this->affected_rows = (int) $stmt->affected_rows;
+        $this->executePreparedQuery($query->getQuery(), $query->getParams(), true);
         return true;
     }
 
@@ -1588,9 +1589,7 @@ class DBmysql
     public function delete($table, $where, array $joins = [])
     {
         $query = $this->buildDelete($table, $where, $joins);
-        $stmt = $this->prepare($query->getQuery());
-        $this->executeStatement($stmt, $query->getParams());
-        $this->affected_rows = (int) $stmt->affected_rows;
+        $this->executePreparedQuery($query->getQuery(), $query->getParams(), true);
         return true;
     }
 
@@ -1909,6 +1908,7 @@ class DBmysql
         $this->table_cache = [];
         $this->all_glpi_tables_cached = false;
         $this->field_cache = [];
+        $this->flushStatementPool();
     }
 
     /**
@@ -2108,12 +2108,27 @@ class DBmysql
         if (count($params) === 0) {
             return;
         }
-        $params = array_values($params); //no need for the keys
-        foreach ($params as &$param) {
-            if ($param === false) {
-                $param = 0;
+        $query = $this->getStatementQuery($stmt);
+        $normalized_params = [];
+        foreach (array_values($params) as $index => $param) {
+            if (is_bool($param)) {
+                $normalized_params[] = (int) $param;
+            } elseif ($param instanceof \Stringable) {
+                $normalized_params[] = (string) $param;
+            } elseif ($param === null || is_scalar($param)) {
+                $normalized_params[] = $param;
+            } else {
+                throw new StatementException(
+                    sprintf(
+                        'Invalid parameter of type "%s" at position %d in SQL query "%s".',
+                        get_debug_type($param),
+                        $index,
+                        $query
+                    )
+                );
             }
         }
+        $params = $normalized_params;
 
         if ($types === null) {
             //no types specified, assume all strings
@@ -2122,7 +2137,6 @@ class DBmysql
             $types = implode('', $types);
         }
 
-        $query = $this->getStatementQuery($stmt);
         try {
             if (false === $stmt->bind_param($types, ...$params)) {
                 throw new StatementException(
@@ -2237,6 +2251,76 @@ class DBmysql
             }
         }
         return $res;
+    }
+
+    /**
+     * Execute an atomic prepared query using the internal checkout/checkin LRU statement pool.
+     *
+     * @internal
+     * @param string $query
+     * @param array<int|string, mixed> $params
+     * @param bool $track_affected_rows
+     * @return mysqli_result|false
+     */
+    public function executePreparedQuery(string $query, array $params, bool $track_affected_rows = false): mysqli_result|false
+    {
+        $stmt = $this->checkoutPooledStatement($query);
+        try {
+            $this->executeStatement($stmt, $params);
+            if ($track_affected_rows) {
+                $this->affected_rows = (int) $stmt->affected_rows;
+            }
+            $res = $this->getStatementResult($stmt);
+        } catch (\Throwable $e) {
+            if ($this->connected) {
+                @$stmt->close();
+            }
+            throw $e;
+        }
+
+        $this->checkinPooledStatement($query, $stmt);
+        return $res;
+    }
+
+    private function checkoutPooledStatement(string $query): mysqli_stmt
+    {
+        if (!$this->cache_disabled && $this->connected && isset($this->statement_pool[$query])) {
+            $stmt = $this->statement_pool[$query];
+            unset($this->statement_pool[$query]);
+            return $stmt;
+        }
+
+        return $this->prepare($query);
+    }
+
+    private function checkinPooledStatement(string $query, mysqli_stmt $stmt): void
+    {
+        if (!$this->connected) {
+            return;
+        }
+        if ($this->cache_disabled || isset($this->statement_pool[$query])) {
+            @$stmt->close();
+            return;
+        }
+
+        if (count($this->statement_pool) >= self::MAX_POOLED_STATEMENTS) {
+            $oldest_key = array_key_first($this->statement_pool);
+            if ($oldest_key !== null) {
+                $evicted = $this->statement_pool[$oldest_key];
+                unset($this->statement_pool[$oldest_key]);
+                @$evicted->close();
+            }
+        }
+
+        $this->statement_pool[$query] = $stmt;
+    }
+
+    private function flushStatementPool(): void
+    {
+        foreach ($this->statement_pool as $stmt) {
+            @$stmt->close();
+        }
+        $this->statement_pool = [];
     }
 
     /**

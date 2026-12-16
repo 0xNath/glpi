@@ -596,6 +596,90 @@ class DBTest extends GLPITestCase
         $this->assertSame('42', $result->fetch_assoc()['value']);
     }
 
+    public function testInternalPreparedStatementPoolReusesStatementsAndValidatesParams(): void
+    {
+        $db = new \DB();
+        try {
+            $read_prepares = static function (\DB $conn): int {
+                $res = $conn->doQuery("SHOW SESSION STATUS LIKE 'Com_stmt_prepare'");
+                $row = $res->fetch_assoc();
+                return (int) ($row['Value'] ?? 0);
+            };
+
+            // Warm 1st execution, then verify 9 subsequent identical requests do 0 additional COM_STMT_PREPARE.
+            $before = $read_prepares($db);
+            for ($i = 0; $i < 10; $i++) {
+                $row = $db->request([
+                    'SELECT' => ['name', 'value'],
+                    'FROM'   => 'glpi_configs',
+                    'WHERE'  => ['context' => 'core', 'name' => 'version'],
+                    'LIMIT'  => 1,
+                ])->current();
+                $this->assertIsArray($row);
+                $this->assertSame('version', $row['name']);
+            }
+            $after = $read_prepares($db);
+            $this->assertSame(1, $after - $before, 'Repeated identical DB->request() calls must reuse pooled mysqli_stmt');
+
+            // External prepare() must remain isolated so callers closing $stmt never close a pooled statement.
+            $external_stmt = $db->prepare('SELECT `name`, `value` FROM `glpi_configs` WHERE `context` = ? AND `name` = ? LIMIT 1');
+            $db->executeStatement($external_stmt, ['core', 'version']);
+            $ext_res = $db->getStatementResult($external_stmt);
+            $this->assertSame('version', $ext_res->fetch_assoc()['name']);
+            $external_stmt->close();
+
+            // Pooled internal execution of the exact same SQL must still work after external $stmt->close().
+            $row_after_close = $db->request([
+                'SELECT' => ['name', 'value'],
+                'FROM'   => 'glpi_configs',
+                'WHERE'  => ['context' => 'core', 'name' => 'version'],
+                'LIMIT'  => 1,
+            ])->current();
+            $this->assertSame('version', $row_after_close['name']);
+
+            // clearSchemaCache() must flush the statement pool cleanly.
+            $db->clearSchemaCache();
+            $before_after_flush = $read_prepares($db);
+            $db->request([
+                'SELECT' => ['name', 'value'],
+                'FROM'   => 'glpi_configs',
+                'WHERE'  => ['context' => 'core', 'name' => 'version'],
+                'LIMIT'  => 1,
+            ])->current();
+            $this->assertSame(1, $read_prepares($db) - $before_after_flush);
+
+            // Exceeding the 64-entry LRU capacity must evict and close the oldest statement cleanly.
+            for ($k = 0; $k < 70; $k++) {
+                $res_k = $db->doQuery((new Select())->setQuery("SELECT ? AS `c_{$k}`")->setParams([$k]));
+                $this->assertSame((string) $k, $res_k->fetch_assoc()["c_{$k}"]);
+            }
+
+            // Stringable and boolean parameters must bind cleanly.
+            $stringable = new class implements \Stringable {
+                public function __toString(): string
+                {
+                    return 'str_obj';
+                }
+            };
+            $bool_stmt = $db->prepare('SELECT ? AS `t`, ? AS `f`, ? AS `s`');
+            $db->executeStatement($bool_stmt, [true, false, $stringable]);
+            $bound_row = $db->getStatementResult($bool_stmt)->fetch_assoc();
+            $this->assertSame(['t' => '1', 'f' => '0', 's' => 'str_obj'], $bound_row);
+            $bool_stmt->close();
+
+            // Non-scalar / non-Stringable values (e.g. array) must throw StatementException instead of inserting "Array".
+            $bad_stmt = $db->prepare('SELECT ? AS `bad`');
+            try {
+                $this->expectException(StatementException::class);
+                $db->executeStatement($bad_stmt, [['unexpected_array']]);
+            } finally {
+                @$bad_stmt->close();
+            }
+        } finally {
+            $db->close();
+        }
+    }
+
     public function testListTables()
     {
         $instance = new \DB();
