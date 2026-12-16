@@ -1333,6 +1333,154 @@ class RuleTest extends DbTestCase
             }
         }
     }
+
+    public function testSingletonRuleListConditionIsolationInvalidationAndLazyItilCalendars(): void
+    {
+        $this->login();
+        $root_entity = $this->getTestRootEntity(true);
+
+        $add_builder = new RuleBuilder('Add-only rule', RuleTicket::class);
+        $add_builder->setEntity($root_entity)
+            ->setCondtion(RuleTicket::ONADD)
+            ->addCriteria('name', Rule::PATTERN_CONTAIN, 'onadd_trigger')
+            ->addAction('assign', 'urgency', 4);
+        $add_rule = $this->createRule($add_builder);
+
+        $upd_builder = new RuleBuilder('Update-only rule', RuleTicket::class);
+        $upd_builder->setEntity($root_entity)
+            ->setCondtion(RuleTicket::ONUPDATE)
+            ->addCriteria('name', Rule::PATTERN_CONTAIN, 'onupdate_trigger')
+            ->addAction('assign', 'impact', 4);
+        $this->createRule($upd_builder);
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        $count_matching_queries = static function (int $offset, array $needles): int {
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $offset
+            );
+            $matched = array_filter(
+                $queries,
+                static function (array $q) use ($needles): bool {
+                    $sql = $q['raw_query'] ?? $q['query'] ?? '';
+                    foreach ($needles as $needle) {
+                        if (str_contains($sql, $needle)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            );
+            return count($matched);
+        };
+
+        try {
+            // 1. Alternating ONADD and ONUPDATE on separate RuleTicketCollection instances must cache both
+            //    buckets in SingletonRuleList without thrashing or reloading glpi_rules.
+            $c1 = new RuleTicketCollection($root_entity);
+            $c1->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $c2 = new RuleTicketCollection($root_entity);
+            $c2->getCollectionDatas(true, true, RuleTicket::ONUPDATE);
+
+            $before_alt = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $c3 = new RuleTicketCollection($root_entity);
+            $c3->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $c4 = new RuleTicketCollection($root_entity);
+            $c4->getCollectionDatas(true, true, RuleTicket::ONUPDATE);
+            $this->assertSame(
+                0,
+                $count_matching_queries($before_alt, ['glpi_rules', 'glpi_rulecriterias', 'glpi_ruleactions']),
+                'Alternating ONADD / ONUPDATE rule lookups must hit condition-keyed SingletonRuleList cache'
+            );
+
+            // 2. Updating/creating a rule must invalidate SingletonRuleList immediately.
+            $this->updateItem(RuleTicket::class, $add_rule->getID(), ['name' => 'Add-only rule renamed']);
+            $before_inv = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $c5 = new RuleTicketCollection($root_entity);
+            $c5->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $this->assertGreaterThan(
+                0,
+                $count_matching_queries($before_inv, ['glpi_rules']),
+                'Rule update must invalidate SingletonRuleList'
+            );
+
+            // 3. When no rule uses _date_creation_calendars_id, Ticket::add() and Ticket::update() must execute
+            //    0 glpi_calendars / glpi_calendarsegments queries.
+            $before_ticket = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $ticket = new \Ticket();
+            $tickets_id = $ticket->add([
+                'name'        => 'Ticket without calendar rules',
+                'content'     => 'Body',
+                'entities_id' => $root_entity,
+            ]);
+            $this->assertGreaterThan(0, $tickets_id);
+            $this->assertTrue($ticket->update([
+                'id'      => $tickets_id,
+                'content' => 'Updated body without criterion change',
+            ]));
+            $this->assertSame(
+                0,
+                $count_matching_queries($before_ticket, ['glpi_calendars', 'glpi_calendarsegments']),
+                'Ticket add/update must skip calendar queries when no rule uses _date_creation_calendars_id'
+            );
+
+            // 4. When an active rule DOES use _date_creation_calendars_id, calendars are evaluated on add,
+            //    and virtual _date_creation_calendars_id must NOT falsely trigger ONUPDATE rules when unchanged.
+            $default_calendar_id = getItemByTypeName(\Calendar::class, 'Default', true);
+            $cal_upd_builder = new RuleBuilder('Calendar ONUPDATE rule', RuleTicket::class);
+            $cal_upd_builder->setEntity($root_entity)
+                ->setCondtion(RuleTicket::ONUPDATE)
+                ->addCriteria('_date_creation_calendars_id', Rule::PATTERN_IS, $default_calendar_id)
+                ->addAction('assign', 'urgency', 5);
+            $this->createRule($cal_upd_builder);
+
+            // Create ticket during a Monday working hour (10:00) in Default calendar.
+            $work_ticket = new \Ticket();
+            $work_ticket_id = $work_ticket->add([
+                'name'          => 'Working hours ticket',
+                'content'       => 'Initial',
+                'entities_id'   => $root_entity,
+                'date_creation' => '2026-01-05 10:00:00',
+                'urgency'       => 3,
+            ]);
+            $this->assertGreaterThan(0, $work_ticket_id);
+
+            // Updating an unrelated non-criterion field (content) must NOT trigger the ONUPDATE calendar rule!
+            $this->assertTrue($work_ticket->update([
+                'id'      => $work_ticket_id,
+                'content' => 'Only content changed',
+            ]));
+            $this->assertTrue($work_ticket->getFromDB($work_ticket_id));
+            $this->assertSame(3, (int) $work_ticket->fields['urgency'], 'Unchanged virtual _date_creation_calendars_id must not trigger ONUPDATE rules');
+
+            // And an ONADD calendar rule during working hours must still evaluate calendars and match accurately.
+            $cal_add_builder = new RuleBuilder('Calendar ONADD rule', RuleTicket::class);
+            $cal_add_builder->setEntity($root_entity)
+                ->setCondtion(RuleTicket::ONADD)
+                ->addCriteria('_date_creation_calendars_id', Rule::PATTERN_IS, $default_calendar_id)
+                ->addAction('assign', 'urgency', 5);
+            $this->createRule($cal_add_builder);
+
+            $onadd_cal_ticket = new \Ticket();
+            $onadd_cal_ticket_id = $onadd_cal_ticket->add([
+                'name'          => 'Working hours ONADD calendar ticket',
+                'content'       => 'Initial',
+                'entities_id'   => $root_entity,
+                'date_creation' => '2026-01-05 10:00:00',
+                'urgency'       => 3,
+            ]);
+            $this->assertGreaterThan(0, $onadd_cal_ticket_id);
+            $this->assertTrue($onadd_cal_ticket->getFromDB($onadd_cal_ticket_id));
+            $this->assertSame(5, (int) $onadd_cal_ticket->fields['urgency']);
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
 }
 
 // @codingStandardsIgnoreStart

@@ -557,6 +557,7 @@ class GLPITestCase extends TestCase
         User::clearNicknameCache();
         NotificationTarget::resetTargetCache();
         NotificationEvent::resetEventsCache();
+        \SingletonRuleList::reset();
 
         // Reboot assets definitions
         AssetDefinitionManager::unsetInstance();

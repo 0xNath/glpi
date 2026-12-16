@@ -42,28 +42,38 @@ class SingletonRuleList
      */
     public int $load = 0;
 
+    /**
+     * @var array<string, array<int, array<int, self>>>
+     */
+    private static array $instances = [];
 
     /**
-     * get a unique instance of a SingletonRuleList for a type of RuleCollection
+     * Get a unique instance of a SingletonRuleList for a type of RuleCollection, entity and condition bitmask.
      *
-     * @param string $type   type of the Rule listed
-     * @param int    $entity entity ID where the rule Rule is processed
+     * @param string $type      Type of the Rule listed
+     * @param int    $entity    Entity ID where the Rule is processed
+     * @param int    $condition Rule condition bitmask
      *
-     * @return SingletonRuleList unique instance of an object
+     * @return SingletonRuleList
      **/
-    public static function &getInstance($type, $entity)
+    public static function &getInstance($type, $entity, int $condition = 0)
     {
-        //FIXME: can be removed when using phpunit 10 and process-isolation
-        if (defined('TU_USER')) {
-            $o = new self();
-            return $o;
+        $entity_key = (int) $entity;
+        if (!isset(self::$instances[$type][$entity_key][$condition])) {
+            self::$instances[$type][$entity_key][$condition] = new self();
         }
+        return self::$instances[$type][$entity_key][$condition];
+    }
 
-        static $instances = [];
-
-        if (!isset($instances[$type][$entity])) {
-            $instances[$type][$entity] = new self();
+    /**
+     * Invalidate cached rule lists (all rule types when `$type === null`).
+     */
+    public static function reset(?string $type = null): void
+    {
+        if ($type === null) {
+            self::$instances = [];
+            return;
         }
-        return $instances[$type][$entity];
+        unset(self::$instances[$type]);
     }
 }

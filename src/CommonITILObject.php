@@ -10809,27 +10809,42 @@ abstract class CommonITILObject extends CommonDBTM implements KanbanInterface, T
         $entities_id = $input['entities_id']
             ?? $this->fields['entities_id'];
 
-        // If creation date is not set, then we're called during ticket creation
-        $creation_date = !empty($this->fields['date_creation'])
-            ? strtotime($this->fields['date_creation'])
-            : time();
-
-        // add calendars matching date creation (for business rules)
-        $calendars = [];
-        $ite_calendar = $DB->request([
-            'SELECT' => ['id'],
-            'FROM'   => Calendar::getTable(),
-            'WHERE'  => getEntitiesRestrictCriteria('', '', $entities_id, true),
-        ]);
-        foreach ($ite_calendar as $calendar_data) {
-            $calendar = new Calendar();
-            $calendar->getFromDB($calendar_data['id']);
-            if ($calendar->isAWorkingHour($creation_date)) {
-                $calendars[] = $calendar_data['id'];
+        // Only evaluate calendars when at least one active business rule uses `_date_creation_calendars_id`.
+        $rule_collection = static::getRuleCollectionClassInstance((int) $entities_id);
+        $rule_collection->getCollectionDatas(true, true, $this->current_rules_condition ?? 0);
+        $needs_creation_calendars = false;
+        foreach ($rule_collection->RuleList->list ?? [] as $active_rule) {
+            foreach ($active_rule->criterias as $criterion) {
+                if (($criterion->fields['criteria'] ?? null) === '_date_creation_calendars_id') {
+                    $needs_creation_calendars = true;
+                    break 2;
+                }
             }
         }
-        if (count($calendars)) {
-            $input['_date_creation_calendars_id'] = $calendars;
+
+        if ($needs_creation_calendars) {
+            // If creation date is not set, then we're called during ticket creation
+            $creation_date = !empty($input['date_creation'])
+                ? strtotime($input['date_creation'])
+                : (!empty($this->fields['date_creation']) ? strtotime($this->fields['date_creation']) : time());
+
+            // add calendars matching date creation (for business rules)
+            $calendars = [];
+            $ite_calendar = $DB->request([
+                'SELECT' => ['id'],
+                'FROM'   => Calendar::getTable(),
+                'WHERE'  => getEntitiesRestrictCriteria('', '', $entities_id, true),
+            ]);
+            foreach ($ite_calendar as $calendar_data) {
+                $calendar = new Calendar();
+                $calendar->getFromDB($calendar_data['id']);
+                if ($calendar->isAWorkingHour($creation_date)) {
+                    $calendars[] = $calendar_data['id'];
+                }
+            }
+            if (count($calendars)) {
+                $input['_date_creation_calendars_id'] = $calendars;
+            }
         }
 
         $user = new User();
@@ -11412,6 +11427,12 @@ abstract class CommonITILObject extends CommonDBTM implements KanbanInterface, T
      * @param int $entid
      * @return void
      */
+    /**
+     * Current business-rule condition evaluated inside `processRules()`, while preserving
+     * `fillInputForBusinessRules(array &$input)` signature compatibility for subclasses and plugins.
+     */
+    private ?int $current_rules_condition = null;
+
     protected function processRules(int $condition, array &$input, int $entid = -1): void
     {
         if (isset($input['_skip_rules']) && $input['_skip_rules'] !== false) {
@@ -11422,7 +11443,12 @@ abstract class CommonITILObject extends CommonDBTM implements KanbanInterface, T
             $entid = $input['entities_id'];
         }
 
-        $this->fillInputForBusinessRules($input);
+        $this->current_rules_condition = $condition;
+        try {
+            $this->fillInputForBusinessRules($input);
+        } finally {
+            $this->current_rules_condition = null;
+        }
 
         $rules = static::getRuleCollectionClassInstance((int) $entid);
         $rule = $rules->getRuleClass();
@@ -11431,6 +11457,12 @@ abstract class CommonITILObject extends CommonDBTM implements KanbanInterface, T
         $tocleanafterrules   = [];
         if ($condition === RuleCommonITILObject::ONUPDATE) {
             $this->loadActorsForRules($input, $unchanged, $tocleanafterrules);
+            if (
+                !array_key_exists('date_creation', $input)
+                || ($this->fields['date_creation'] ?? null) == $input['date_creation']
+            ) {
+                $unchanged[] = '_date_creation_calendars_id';
+            }
         }
 
         $rules_params = ['recursive' => true];
