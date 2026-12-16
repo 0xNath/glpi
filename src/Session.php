@@ -36,6 +36,8 @@
 use Glpi\Cache\CacheManager;
 use Glpi\Cache\I18nCache;
 use Glpi\Controller\InventoryController;
+use Glpi\DBAL\QueryExpression;
+use Glpi\DBAL\QuerySubQuery;
 use Glpi\Event;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Exception\SessionExpiredException;
@@ -1166,11 +1168,11 @@ class Session
     {
         global $CFG_GLPI, $DB;
 
+        $login_session_uid = self::getLoginSessionUID();
         if (
             !isset($_SESSION['valid_id'])
-            || self::getLoginSessionUID() === null
+            || $login_session_uid === null
             || ($_SESSION['valid_id'] !== session_id())
-            || !SessionTracker::isSessionValid(self::getLoginSessionUID())
         ) {
             throw new SessionExpiredException();
         }
@@ -1217,6 +1219,14 @@ class Session
                     ],
                 ],
                 'WHERE'     => [
+                    new QueryExpression(
+                        'EXISTS ' . ($session_subquery = new QuerySubQuery([
+                            'SELECT' => [new QueryExpression('1')],
+                            'FROM'   => 'glpi_users_sessions',
+                            'WHERE'  => ['login_session_uid' => $login_session_uid],
+                        ]))->getQuery(),
+                        values: $session_subquery->getParams()
+                    ),
                     $user_table . '.id'         => $user_id,
                     $user_table . '.is_active'  => 1,
                     $user_table . '.is_deleted' => 0,

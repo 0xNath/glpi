@@ -500,6 +500,100 @@ class SessionTrackerTest extends DbTestCase
         $this->assertEquals(1, countElementsInTable('glpi_users_sessions', ['login_session_uid' => 'login_session_uid_current']));
     }
 
+    public function testSessionHistoriesLoginUidIndexActivityThrottleAndBatchRevoke(): void
+    {
+        global $DB;
+
+        // 1. glpi_users_sessionhistories must index login_session_uid to prevent full-table lock scans on logout/revocation.
+        $this->assertTrue(
+            isIndex('glpi_users_sessionhistories', 'login_session_uid'),
+            'glpi_users_sessionhistories.login_session_uid must be indexed'
+        );
+
+        // 2. updateLastSessionActivity() must throttle repeated DB writes within 15s for the same UID,
+        //    and re-sync immediately when login_session_uid changes or the window expires.
+        $this->login();
+        $uid = Session::getLoginSessionUID();
+        $this->assertNotNull($uid);
+        unset($_SESSION['glpi_last_activity_sync']);
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = Session::DEBUG_MODE;
+        try {
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            SessionTracker::updateLastSessionActivity();
+            SessionTracker::updateLastSessionActivity();
+            SessionTracker::updateLastSessionActivity();
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before
+            );
+            $activity_updates = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'UPDATE `glpi_users_sessions`')
+            );
+            $this->assertCount(1, $activity_updates, 'Repeated updateLastSessionActivity() calls within 15s must execute only 1 UPDATE');
+
+            // Expired throttle window (>= 15s) must write again.
+            $_SESSION['glpi_last_activity_sync']['ts'] -= 16;
+            $before_expired = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            SessionTracker::updateLastSessionActivity();
+            $expired_queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before_expired
+            );
+            $this->assertCount(1, array_filter(
+                $expired_queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'UPDATE `glpi_users_sessions`')
+            ));
+
+            // 3. Batch revokeSessionsByAge() on 10 expired sessions must execute O(1) batch SQL queries instead of 3N+1 (31).
+            $test_users_id = getItemByTypeName('User', TU_USER, true);
+            for ($i = 0; $i < 10; $i++) {
+                $batch_uid = 'batch_expired_uid_' . $i;
+                $DB->insert('glpi_users_sessions', [
+                    'users_id'          => $test_users_id,
+                    'login_session_uid' => $batch_uid,
+                    'session_file'      => 'sess_batch_expired_' . $i,
+                    'ip_address'        => '::1',
+                    'user_agent'        => '',
+                    'auth_type'         => Auth::DB_GLPI,
+                    'created_at'        => QueryFunction::dateSub(QueryFunction::now(), '2', 'DAY'),
+                    'last_activity_at'  => QueryFunction::dateSub(QueryFunction::now(), '2', 'DAY'),
+                ]);
+                $DB->insert('glpi_users_sessionhistories', [
+                    'users_id'          => $test_users_id,
+                    'login_session_uid' => $batch_uid,
+                    'ip_address'        => '::1',
+                    'user_agent'        => '',
+                    'auth_type'         => Auth::DB_GLPI,
+                    'logged_in_at'      => QueryFunction::dateSub(QueryFunction::now(), '2', 'DAY'),
+                ]);
+            }
+
+            $before_revoke = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            SessionTracker::revokeSessionsByAge(3600);
+            $revoke_queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before_revoke
+            );
+            $this->assertLessThanOrEqual(4, count($revoke_queries), 'revokeSessionsByAge() must batch SQL operations');
+            $this->assertSame(0, countElementsInTable('glpi_users_sessions', [
+                'login_session_uid' => ['LIKE', 'batch_expired_uid_%'],
+            ]));
+            $this->assertSame(10, countElementsInTable('glpi_users_sessionhistories', [
+                'login_session_uid' => ['LIKE', 'batch_expired_uid_%'],
+                'logout_reason'     => SessionTracker::REVOKE_REASON_EXPIRED,
+            ]));
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
+
     public function testGetSessions(): void
     {
         $this->login();
