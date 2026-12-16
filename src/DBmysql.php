@@ -254,6 +254,7 @@ class DBmysql
      */
     private bool $must_unsanitize_data = false;
     private int $affected_rows = 0;
+    private ?string $current_timezone = null;
 
     /**
      * Constructor / Connect to the MySQL Database
@@ -290,6 +291,7 @@ class DBmysql
     public function connect($choice = null)
     {
         $this->connected = false;
+        $this->current_timezone = null;
 
         // Do not trigger errors nor throw exceptions at PHP level
         // as we already extract error and log while fetching result.
@@ -318,8 +320,9 @@ class DBmysql
             $host = $this->dbhost;
         }
 
-        // Add timeout option to avoid infinite connection
+        // Add timeout option to avoid infinite connection and enable native int/float types before handshake
         $this->dbh->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5);
+        $this->dbh->options(MYSQLI_OPT_INT_AND_FLOAT_NATIVE, 1);
 
         $hostport = explode(":", $host);
         if (count($hostport) < 2) {
@@ -334,17 +337,30 @@ class DBmysql
         }
 
         if (!$this->dbh->connect_error) {
-            $this->setConnectionCharset();
+            $charset = $this->use_utf8mb4 ? 'utf8mb4' : 'utf8';
+            $collation = $this->use_utf8mb4 ? 'utf8mb4_unicode_ci' : 'utf8_unicode_ci';
+            $this->dbh->set_charset($charset);
 
-            // force mysqlnd to return int and float types correctly (not as strings)
-            $this->dbh->options(MYSQLI_OPT_INT_AND_FLOAT_NATIVE, 1);
-
-            // Remove ONLY_FULL_GROUP_BY from SQL mode
-            $this->dbh->query("SET SESSION sql_mode = (SELECT REPLACE(@@sql_mode, 'ONLY_FULL_GROUP_BY', ''))");
+            $base_session_set = sprintf(
+                "SET SESSION collation_connection = '%s', SESSION sql_mode = REPLACE(@@sql_mode, 'ONLY_FULL_GROUP_BY', '')",
+                $collation
+            );
+            if ($this->use_timezones) {
+                $default_tz = date_default_timezone_get();
+                $combined_set = $base_session_set . sprintf(', SESSION time_zone = %s', $this->quote($default_tz));
+                if ($this->dbh->query($combined_set) !== false) {
+                    $this->current_timezone = $default_tz;
+                    $_SESSION['glpi_currenttime'] = date('Y-m-d H:i:s');
+                } else {
+                    // MySQL SET is atomic: if timezone tables are not loaded yet (errno 1298),
+                    // re-apply collation and sql_mode without time_zone so ONLY_FULL_GROUP_BY is still removed.
+                    $this->dbh->query($base_session_set);
+                }
+            } else {
+                $this->dbh->query($base_session_set);
+            }
 
             $this->connected = true;
-
-            $this->setTimezone(date_default_timezone_get());
         }
     }
 
@@ -978,6 +994,7 @@ class DBmysql
      */
     public function close()
     {
+        $this->current_timezone = null;
         if ($this->connected && isset($this->dbh)) {
             return $this->dbh->close();
         }
@@ -1848,9 +1865,20 @@ class DBmysql
     {
         //setup timezone
         if ($this->use_timezones) {
-            date_default_timezone_set($timezone);
-            $this->dbh->query(sprintf("SET SESSION time_zone = %s", $this->quote($timezone)));
-            $_SESSION['glpi_currenttime'] = date("Y-m-d H:i:s");
+            if ($this->current_timezone === $timezone) {
+                if (in_array($timezone, DateTimeZone::listIdentifiers(), true)) {
+                    date_default_timezone_set($timezone);
+                }
+                $_SESSION['glpi_currenttime'] = date("Y-m-d H:i:s");
+                return $this;
+            }
+            if ($this->dbh->query(sprintf("SET SESSION time_zone = %s", $this->quote($timezone))) !== false) {
+                $this->current_timezone = $timezone;
+                if (in_array($timezone, DateTimeZone::listIdentifiers(), true)) {
+                    date_default_timezone_set($timezone);
+                }
+                $_SESSION['glpi_currenttime'] = date("Y-m-d H:i:s");
+            }
         }
         return $this;
     }
