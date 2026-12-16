@@ -2012,4 +2012,96 @@ class DBmysqlIteratorTest extends DbTestCase
             'WHERE' => [new QueryExpression($criterion)],
         ]);
     }
+
+    public function testIteratorReuseOperatorsNullBetweenAndGroupByAlias(): void
+    {
+        global $DB;
+
+        // 1. Re-executing an iterator at position 0 must not return the stale row from the previous execution.
+        $reused = $DB->request([
+            'SELECT' => ['name'],
+            'FROM'   => 'glpi_configs',
+            'WHERE'  => ['context' => 'core', 'name' => 'version'],
+            'LIMIT'  => 1,
+        ]);
+        $this->assertSame('version', $reused->current()['name']);
+
+        $reused->execute([
+            'SELECT' => ['name'],
+            'FROM'   => 'glpi_configs',
+            'WHERE'  => ['context' => 'core', 'name' => 'language'],
+            'LIMIT'  => 1,
+        ]);
+        $this->assertSame('language', $reused->current()['name'], 'Re-executing iterator must fetch the new result row');
+
+        $reused->execute([
+            'SELECT' => ['name'],
+            'FROM'   => 'glpi_configs',
+            'WHERE'  => ['context' => 'core', 'name' => '__nonexistent_config_key__'],
+            'LIMIT'  => 1,
+        ]);
+        $this->assertNull($reused->current(), 'Re-executing iterator with 0 rows must clear stale current row');
+
+        // 2. NOT REGEXP must be recognized as an operator instead of silently compiling into IN ('NOT REGEXP', ...).
+        $it = $this->it->execute([
+            'FROM'  => 'foo',
+            'WHERE' => ['name' => ['NOT REGEXP', '^_test']],
+        ]);
+        $this->assertSame('SELECT * FROM `foo` WHERE `name` NOT REGEXP ?', $it->getSql());
+        $this->assertSame(['^_test'], $it->getValues());
+
+        // 3. BETWEEN and NOT BETWEEN with 2-element arrays (including QueryElementInterface) and raw QueryExpression.
+        $it = $this->it->execute([
+            'FROM'  => 'foo',
+            'WHERE' => [
+                'id'         => ['BETWEEN', [10, 20]],
+                'entities_id' => ['NOT BETWEEN', [100, 200]],
+            ],
+        ]);
+        $this->assertSame('SELECT * FROM `foo` WHERE `id` BETWEEN ? AND ? AND `entities_id` NOT BETWEEN ? AND ?', $it->getSql());
+        $this->assertSame([10, 20, 100, 200], $it->getValues());
+
+        $it_expr_between = $this->it->execute([
+            'FROM'  => 'foo',
+            'WHERE' => [
+                'id' => ['BETWEEN', new QueryExpression('1 AND 5')],
+            ],
+        ]);
+        $this->assertSame('SELECT * FROM `foo` WHERE `id` BETWEEN 1 AND 5', $it_expr_between->getSql());
+
+        // 4. ['=', null], ['!=', null], ['<>', null] must compile to IS NULL / IS NOT NULL instead of `= ?`.
+        $it_null = $this->it->execute([
+            'FROM'  => 'foo',
+            'WHERE' => [
+                'a' => ['=', null],
+                'b' => ['!=', null],
+                'c' => ['<>', null],
+            ],
+        ]);
+        $this->assertSame('SELECT * FROM `foo` WHERE `a` IS NULL AND `b` IS NOT NULL AND `c` IS NOT NULL', $it_null->getSql());
+        $this->assertSame([], $it_null->getValues());
+
+        // 5. LIMIT and OFFSET floats/scientific strings must be cast to int.
+        $it_lim = $this->it->execute([
+            'FROM'   => 'foo',
+            'LIMIT'  => '1e1',
+            'OFFSET' => 2.9,
+        ]);
+        $this->assertSame('SELECT * FROM `foo` LIMIT 10 OFFSET 2', $it_lim->getSql());
+
+        // 6. QueryIdentifier::withAlias(false) must omit alias, and GROUP BY must not mutate caller objects in place.
+        $ident = new \Glpi\DBAL\QueryIdentifier('foo.bar', 'bar_alias');
+        $expr  = new QueryExpression('COUNT(*)', 'cnt_alias');
+        $it_grp = $this->it->execute([
+            'SELECT'  => [$ident, $expr],
+            'FROM'    => 'foo',
+            'GROUPBY' => [$ident, $expr],
+        ]);
+        $this->assertSame(
+            'SELECT `foo`.`bar` AS `bar_alias`, COUNT(*) AS `cnt_alias` FROM `foo` GROUP BY `foo`.`bar`, COUNT(*)',
+            $it_grp->getSql()
+        );
+        $this->assertSame('`foo`.`bar` AS `bar_alias`', $ident->getValue());
+        $this->assertSame('COUNT(*) AS `cnt_alias`', $expr->getValue());
+    }
 }

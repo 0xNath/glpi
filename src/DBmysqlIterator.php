@@ -39,6 +39,7 @@ use Glpi\DBAL\QueryExpression;
 use Glpi\DBAL\QueryParam;
 use Glpi\DBAL\QuerySubQuery;
 
+use function Safe\preg_match;
 use function Safe\preg_split;
 
 /**
@@ -90,12 +91,13 @@ class DBmysqlIterator implements SeekableIterator, Countable
         'REGEXP',
         'NOT LIKE',
         'NOT LIKE BINARY',
-        'NOT REGEX',
+        'NOT REGEXP',
         '&',
         '|',
         'IN',
         'NOT IN',
         'BETWEEN',
+        'NOT BETWEEN',
     ];
 
     /**
@@ -169,8 +171,14 @@ class DBmysqlIterator implements SeekableIterator, Countable
      */
     public function buildQuery(array $criteria): void
     {
+        if ($this->res instanceof mysqli_result && $this->conn !== null) {
+            $this->conn->freeResult($this->res);
+        }
         $this->sql = null;
         $this->res = false;
+        $this->count = 0;
+        $this->position = null;
+        $this->row = null;
 
         $table = $criteria['FROM'] ?? null;
         unset($criteria['FROM']);
@@ -268,7 +276,10 @@ class DBmysqlIterator implements SeekableIterator, Countable
                 }
                 $this->sql .= "*";
             }
-            $this->sql .= ") AS $count";
+            $count_alias = preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', (string) $count) === 1
+                ? (string) $count
+                : DBmysql::quoteName((string) $count);
+            $this->sql .= ") AS $count_alias";
             $first = false;
         }
         if (!$count || is_array($field)) {
@@ -378,7 +389,7 @@ class DBmysqlIterator implements SeekableIterator, Countable
         foreach ($fields as $field) {
             if ($field instanceof QueryElementInterface) {
                 if ($field instanceof QueryAliasInterface) {
-                    $field->withAlias(false);
+                    $field = (clone $field)->withAlias(false);
                 }
                 $this->values = array_merge($this->values, $field->getParams());
                 $groupby[] = $field->getValue();
@@ -449,10 +460,10 @@ class DBmysqlIterator implements SeekableIterator, Countable
     public function handleLimits($limit, $offset = null)
     {
         $limits = '';
-        if (is_numeric($limit) && ($limit > 0)) {
-            $limits = " LIMIT $limit";
-            if (is_numeric($offset) && ($offset > 0)) {
-                $limits .= " OFFSET $offset";
+        if (is_numeric($limit) && (int) $limit > 0) {
+            $limits = ' LIMIT ' . (int) $limit;
+            if (is_numeric($offset) && (int) $offset > 0) {
+                $limits .= ' OFFSET ' . (int) $offset;
             }
         }
         return $limits;
@@ -658,7 +669,25 @@ class DBmysqlIterator implements SeekableIterator, Countable
                 $comparison = ($value instanceof AbstractQuery ? 'IN' : '=');
                 $criterion_value = $value;
             }
-            $criterion = "$comparison " . $this->getCriterionValue($criterion_value);
+            if (in_array($comparison, ['BETWEEN', 'NOT BETWEEN'], true)) {
+                if ($criterion_value instanceof QueryElementInterface) {
+                    $criterion = "$comparison " . $this->getCriterionValue($criterion_value);
+                } elseif (is_array($criterion_value) && count($criterion_value) === 2) {
+                    $bounds = array_values($criterion_value);
+                    $criterion = $comparison
+                        . ' ' . $this->getCriterionValue($bounds[0])
+                        . ' AND ' . $this->getCriterionValue($bounds[1]);
+                } else {
+                    throw new RuntimeException(sprintf('%s operator expects a 2-element array or a QueryElementInterface.', $comparison));
+                }
+            } elseif (
+                ($criterion_value === null || (is_string($criterion_value) && strtolower($criterion_value) === 'null'))
+                && in_array($comparison, ['=', '!=', '<>'], true)
+            ) {
+                $criterion = $comparison === '=' ? 'IS NULL' : 'IS NOT NULL';
+            } else {
+                $criterion = "$comparison " . $this->getCriterionValue($criterion_value);
+            }
         }
 
         return $criterion;
@@ -933,15 +962,22 @@ class DBmysqlIterator implements SeekableIterator, Countable
             return;
         }
 
+        if ($this->count === 0) {
+            $this->position = $position;
+            $this->row = null;
+            return;
+        }
+
         if ($position === $this->position) {
             // Position does not changed, nothing to do
             return;
         }
 
-        if ($position === 0 && $this->position !== null || $position !== $this->position + 1) {
-            //    position is set to 0 and was set previously (rewind case)
-            // OR position is not moved to next element
-            // => seek to requested position
+        if (
+            ($this->position !== null && $position !== $this->position + 1)
+            || ($this->position === null && $position !== 0)
+        ) {
+            // Seek only when rewinding after reading or jumping to a non-sequential offset.
             $this->conn->dataSeek($this->res, $position);
         }
 
