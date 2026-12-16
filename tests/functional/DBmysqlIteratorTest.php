@@ -2042,13 +2042,16 @@ class DBmysqlIteratorTest extends DbTestCase
         ]);
         $this->assertNull($reused->current(), 'Re-executing iterator with 0 rows must clear stale current row');
 
-        // 2. NOT REGEXP must be recognized as an operator instead of silently compiling into IN ('NOT REGEXP', ...).
+        // 2. NOT REGEXP (and legacy NOT REGEX) must be recognized as an operator instead of silently compiling into IN (...).
         $it = $this->it->execute([
             'FROM'  => 'foo',
-            'WHERE' => ['name' => ['NOT REGEXP', '^_test']],
+            'WHERE' => [
+                'name'    => ['NOT REGEXP', '^_test'],
+                'comment' => ['NOT REGEX', '^_legacy'],
+            ],
         ]);
-        $this->assertSame('SELECT * FROM `foo` WHERE `name` NOT REGEXP ?', $it->getSql());
-        $this->assertSame(['^_test'], $it->getValues());
+        $this->assertSame('SELECT * FROM `foo` WHERE `name` NOT REGEXP ? AND `comment` NOT REGEXP ?', $it->getSql());
+        $this->assertSame(['^_test', '^_legacy'], $it->getValues());
 
         // 3. BETWEEN and NOT BETWEEN with 2-element arrays (including QueryElementInterface) and raw QueryExpression.
         $it = $this->it->execute([
@@ -2069,17 +2072,23 @@ class DBmysqlIteratorTest extends DbTestCase
         ]);
         $this->assertSame('SELECT * FROM `foo` WHERE `id` BETWEEN 1 AND 5', $it_expr_between->getSql());
 
-        // 4. ['=', null], ['!=', null], ['<>', null] must compile to IS NULL / IS NOT NULL instead of `= ?`.
+        // 4. ['=', null], ['!=', null], ['<>', null] must compile to IS NULL / IS NOT NULL instead of `= ?`,
+        //    whereas literal strings 'null' / 'NULL' under explicit = / != / <> operators MUST bind as parameters!
         $it_null = $this->it->execute([
             'FROM'  => 'foo',
             'WHERE' => [
                 'a' => ['=', null],
                 'b' => ['!=', null],
                 'c' => ['<>', null],
+                'd' => ['=', 'null'],
+                'e' => ['!=', 'NULL'],
             ],
         ]);
-        $this->assertSame('SELECT * FROM `foo` WHERE `a` IS NULL AND `b` IS NOT NULL AND `c` IS NOT NULL', $it_null->getSql());
-        $this->assertSame([], $it_null->getValues());
+        $this->assertSame(
+            'SELECT * FROM `foo` WHERE `a` IS NULL AND `b` IS NOT NULL AND `c` IS NOT NULL AND `d` = ? AND `e` != ?',
+            $it_null->getSql()
+        );
+        $this->assertSame(['null', 'NULL'], $it_null->getValues());
 
         // 5. LIMIT and OFFSET floats/scientific strings must be cast to int.
         $it_lim = $this->it->execute([

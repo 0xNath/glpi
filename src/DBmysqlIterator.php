@@ -655,7 +655,7 @@ class DBmysqlIterator implements SeekableIterator, Countable
                      * Is a safe operator.
                      * @psalm-taint-escape sql
                      */
-                    $comparison = $value[0];
+                    $comparison = $value[0] === 'NOT REGEX' ? 'NOT REGEXP' : $value[0];
 
                     $criterion_value = $value[1];
                 } else {
@@ -681,7 +681,7 @@ class DBmysqlIterator implements SeekableIterator, Countable
                     throw new RuntimeException(sprintf('%s operator expects a 2-element array or a QueryElementInterface.', $comparison));
                 }
             } elseif (
-                ($criterion_value === null || (is_string($criterion_value) && strtolower($criterion_value) === 'null'))
+                $criterion_value === null
                 && in_array($comparison, ['=', '!=', '<>'], true)
             ) {
                 $criterion = $comparison === '=' ? 'IS NULL' : 'IS NOT NULL';
@@ -962,7 +962,7 @@ class DBmysqlIterator implements SeekableIterator, Countable
             return;
         }
 
-        if ($this->count === 0) {
+        if ($this->count === 0 || $position >= $this->count) {
             $this->position = $position;
             $this->row = null;
             return;
@@ -997,7 +997,7 @@ class DBmysqlIterator implements SeekableIterator, Countable
      */
     public function isOperator($value)
     {
-        return in_array($value, $this->allowed_operators, true);
+        return $value === 'NOT REGEX' || in_array($value, $this->allowed_operators, true);
     }
 
     public function fetchFields(): array
