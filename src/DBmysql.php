@@ -1794,11 +1794,13 @@ class DBmysql
         if ($success) {
             $this->transaction_level--;
         } else {
-            if ($this->isInNestedTransaction() && $this->dbh->errno === 1305) {
+            if (
+                ($this->isInNestedTransaction() && $this->dbh->errno === 1305)
+                || (!$this->isInNestedTransaction() && in_array($this->dbh->errno, [2006, 2013], true))
+            ) {
                 $this->transaction_level--;
             }
             $exception = new RuntimeException("Failed to commit transaction.");
-            ;
 
             // Error is logged here since it is likely to caught and silented by the caller.
             // It may result in being logged twice, but it is probalby preferable than risking having it not logged
@@ -1825,9 +1827,8 @@ class DBmysql
         if (!$this->isInNestedTransaction()) {
             // A simple transaction is underway, roll it back.
             $success = $this->dbh->rollback();
-            if ($success) {
-                $this->transaction_level--;
-            } else {
+            $this->transaction_level = 0;
+            if (!$success) {
                 $exception = new RuntimeException("Failed to rollback transaction.");
 
                 // Error is logged here since it is likely to caught and silented by the caller.
@@ -2191,6 +2192,7 @@ class DBmysql
     public function executeStatement(mysqli_stmt $stmt, ?array $params = null, ?array $types = null): void
     {
         $query = $this->getStatementQuery($stmt);
+        $this->checkForDDLInsideTransaction($query);
         $debug_data = [
             'query' => $query,
             'time' => 0,
@@ -2395,7 +2397,7 @@ class DBmysql
         $stripped = $this->stripLeadingSqlComments($query);
         if (
             preg_match('/^(ALTER|CREATE|DROP|RENAME|TRUNCATE)\s+/i', $stripped) === 1
-            && preg_match('/^(CREATE|DROP)\s+TEMPORARY\s+TABLE\b/i', $stripped) !== 1
+            && preg_match('/^(?:CREATE(?:\s+OR\s+REPLACE)?|DROP)\s+TEMPORARY\s+TABLE\b/i', $stripped) !== 1
         ) {
             throw new RuntimeException(
                 sprintf(
@@ -2407,39 +2409,84 @@ class DBmysql
     }
 
     /**
-     * Strip leading SQL comments and unwrap MySQL executable comments (`/*!50000 ... * /`).
+     * Normalize the leading keyword prefix of an SQL query by stripping `--`, `#`, and `/* ... * /` comments
+     * (converting inline comments between leading keywords to single spaces) and unwrapping MySQL (`/*!...* /`)
+     * and MariaDB (`/*M!...* /`) executable comments, stopping before any quoted literal or identifier.
      */
     private function stripLeadingSqlComments(string $query): string
     {
-        $stripped = ltrim($query);
-        while ($stripped !== '') {
-            if (str_starts_with($stripped, '--') || str_starts_with($stripped, '#')) {
-                $newline = strpos($stripped, "\n");
-                $stripped = $newline === false ? '' : ltrim(substr($stripped, $newline + 1));
+        $buf = $query;
+        $len = strlen($buf);
+        $pos = 0;
+        $tokens = [];
+
+        while ($pos < $len && count($tokens) < 6) {
+            // Skip ASCII whitespace
+            while ($pos < $len && ($buf[$pos] === ' ' || $buf[$pos] === "\t" || $buf[$pos] === "\n" || $buf[$pos] === "\r")) {
+                $pos++;
+            }
+            if ($pos >= $len) {
+                break;
+            }
+
+            // Line comments (`--` or `#`) terminated by `\r` or `\n`
+            if ($buf[$pos] === '#' || ($buf[$pos] === '-' && ($buf[$pos + 1] ?? '') === '-')) {
+                while ($pos < $len && $buf[$pos] !== "\n" && $buf[$pos] !== "\r") {
+                    $pos++;
+                }
                 continue;
             }
-            if (str_starts_with($stripped, '/*!')) {
-                $end = strpos($stripped, '*/');
+
+            // Block or MySQL/MariaDB executable comments (`/* ... */`, `/*! ... */`, `/*M! ... */`)
+            if ($buf[$pos] === '/' && ($buf[$pos + 1] ?? '') === '*') {
+                $end = strpos($buf, '*/', $pos + 2);
                 if ($end === false) {
                     break;
                 }
-                $inner = substr($stripped, 3, $end - 3);
-                $inner = preg_replace('/^\d{5,6}\s*/', '', $inner);
-                $stripped = ltrim($inner . ' ' . substr($stripped, $end + 2));
-                continue;
-            }
-            if (str_starts_with($stripped, '/*')) {
-                $end = strpos($stripped, '*/');
-                if ($end === false) {
-                    break;
+                $is_mysql_exec = ($buf[$pos + 2] ?? '') === '!';
+                $is_mariadb_exec = !$is_mysql_exec
+                    && (($buf[$pos + 2] ?? '') === 'M' || ($buf[$pos + 2] ?? '') === 'm')
+                    && ($buf[$pos + 3] ?? '') === '!';
+                if ($is_mysql_exec || $is_mariadb_exec) {
+                    $hdr_len = $is_mariadb_exec ? 4 : 3;
+                    $inner = substr($buf, $pos + $hdr_len, $end - ($pos + $hdr_len));
+                    $inner = preg_replace('/^\d{5,6}\s*/', '', $inner);
+                    $buf = $inner . ' ' . substr($buf, $end + 2);
+                    $len = strlen($buf);
+                    $pos = 0;
+                    continue;
                 }
-                $stripped = ltrim(substr($stripped, $end + 2));
+                $pos = $end + 2;
                 continue;
             }
-            break;
+
+            // Stop once a quoted string or quoted identifier starts
+            if ($buf[$pos] === '\'' || $buf[$pos] === '"' || $buf[$pos] === '`') {
+                $tokens[] = substr($buf, $pos);
+                $pos = $len;
+                break;
+            }
+
+            // Read bare SQL keyword/token up to whitespace, comment start, quote, or punctuation
+            $start = $pos;
+            while (
+                $pos < $len
+                && $buf[$pos] !== ' ' && $buf[$pos] !== "\t" && $buf[$pos] !== "\n" && $buf[$pos] !== "\r"
+                && $buf[$pos] !== '\'' && $buf[$pos] !== '"' && $buf[$pos] !== '`'
+                && $buf[$pos] !== '#'
+                && !($buf[$pos] === '/' && ($buf[$pos + 1] ?? '') === '*')
+                && !($buf[$pos] === '-' && ($buf[$pos + 1] ?? '') === '-')
+            ) {
+                $pos++;
+            }
+            $tokens[] = substr($buf, $start, $pos - $start);
         }
 
-        return $stripped;
+        if ($pos < $len) {
+            $tokens[] = ltrim(substr($buf, $pos));
+        }
+
+        return ltrim(implode(' ', $tokens));
     }
 
     /**

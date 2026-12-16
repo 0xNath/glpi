@@ -1032,17 +1032,24 @@ SQL,
             $this->assertTrue($released);
             $this->assertFalse($db->releaseLock($long_lock));
 
-            // 2. Comment-prefixed DDL and MySQL executable-comment DDL inside a transaction must be blocked,
-            //    including via prepare(), while CREATE/DROP TEMPORARY TABLE must be allowed.
+            // 2. Comment-prefixed DDL and MySQL/MariaDB executable-comment DDL inside a transaction must be blocked,
+            //    including via prepare() and executeStatement() on pre-prepared statements, while TEMPORARY TABLE is allowed.
+            $pre_tx_ddl_stmt = $db->prepare('SELECT 1');
+            $pre_tx_ddl_stmt->close();
+
             $db->beginTransaction();
             $tmp_table = 'glpi_tx_tmp_' . bin2hex(random_bytes(4));
             $db->doQuery(sprintf('CREATE TEMPORARY TABLE `%s` (`id` INT UNSIGNED NOT NULL)', $tmp_table));
+            $db->doQuery(sprintf('CREATE OR REPLACE TEMPORARY TABLE `%s` (`id` INT UNSIGNED NOT NULL)', $tmp_table));
             $db->doQuery(sprintf('DROP TEMPORARY TABLE `%s`', $tmp_table));
 
             foreach ([
                 "/* leading block comment */\nDROP TABLE IF EXISTS `glpi_nonexistent_ddl_tx`",
                 "-- leading line comment\nALTER TABLE `glpi_configs` COMMENT = ''",
+                "-- cr-only line comment\rDROP TABLE IF EXISTS `glpi_nonexistent_ddl_tx`",
                 "/*!50000 TRUNCATE TABLE `glpi_nonexistent_ddl_tx` */",
+                "/*M!100100 TRUNCATE TABLE `glpi_nonexistent_ddl_tx` */",
+                "DROP/*inline comment*/TABLE IF EXISTS `glpi_nonexistent_ddl_tx`",
             ] as $commented_ddl) {
                 try {
                     $db->doQuery($commented_ddl);
@@ -1057,6 +1064,19 @@ SQL,
                 $this->fail('Expected RuntimeException for DDL via prepare() inside transaction');
             } catch (\RuntimeException $e) {
                 $this->assertStringContainsString('DDL statement executed inside a transaction', $e->getMessage());
+            }
+
+            // Also verify executeStatement() blocks a DDL statement that was prepared BEFORE beginTransaction().
+            $db->rollBack();
+            $pre_prepared = $db->prepare(sprintf('CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL)', $tmp_table));
+            $db->beginTransaction();
+            try {
+                $db->executeStatement($pre_prepared);
+                $this->fail('Expected RuntimeException for pre-prepared DDL executed via executeStatement() inside transaction');
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('DDL statement executed inside a transaction', $e->getMessage());
+            } finally {
+                @$pre_prepared->close();
             }
 
             // 3. If a nested savepoint was implicitly destroyed on the server, rollBack() must still decrement
