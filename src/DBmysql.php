@@ -260,6 +260,11 @@ class DBmysql
      */
     private ?string $server_version = null;
 
+    /**
+     * Active `SESSION group_concat_max_len` configured on the current MySQL connection.
+     */
+    private ?int $session_group_concat_max_len = null;
+
     private int $transaction_level = 0;
 
     /**
@@ -303,7 +308,9 @@ class DBmysql
     public function connect($choice = null)
     {
         $this->connected = false;
+        $this->index_cache = [];
         $this->server_version = null;
+        $this->session_group_concat_max_len = null;
 
         // Do not trigger errors nor throw exceptions at PHP level
         // as we already extract error and log while fetching result.
@@ -1022,6 +1029,7 @@ class DBmysql
     public function close()
     {
         $this->server_version = null;
+        $this->session_group_concat_max_len = null;
         if ($this->connected && isset($this->dbh)) {
             return $this->dbh->close();
         }
@@ -1729,6 +1737,19 @@ class DBmysql
         $raw = $req['version()'];
         $this->server_version = $raw;
         return $raw;
+    }
+
+    /**
+     * Ensure `SESSION group_concat_max_len` is set to at least `$min_bytes` once per live MySQL session.
+     */
+    public function ensureGroupConcatMaxLen(int $min_bytes): void
+    {
+        if ($this->session_group_concat_max_len !== null && $this->session_group_concat_max_len >= $min_bytes) {
+            return;
+        }
+
+        $this->doQuery(sprintf('SET SESSION group_concat_max_len = %d;', $min_bytes));
+        $this->session_group_concat_max_len = $min_bytes;
     }
 
     /**
@@ -2482,12 +2503,13 @@ class DBmysql
             return $values;
         }
 
+        $decoder = null;
         foreach ($values as $key => $value) {
             if (!is_string($value)) {
                 continue;
             }
 
-            $decoder = new SanitizedStringsDecoder();
+            $decoder ??= new SanitizedStringsDecoder();
 
             if ($key === 'completename') {
                 $value = $decoder->decodeHtmlSpecialCharsInCompletename($value);

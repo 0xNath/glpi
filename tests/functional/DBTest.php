@@ -1386,6 +1386,17 @@ SQL,
                     array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_clear_idx),
                     static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'SHOW INDEX')
                 ));
+
+                // 4. ensureGroupConcatMaxLen() runs once per live session and re-applies if the same DB object reconnects.
+                $before_gc = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $db->ensureGroupConcatMaxLen(8194304);
+                $db->ensureGroupConcatMaxLen(8194304);
+                $this->assertCount(1, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_gc));
+                $db->close();
+                $db->connect();
+                $before_gc_reconn = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $db->ensureGroupConcatMaxLen(8194304);
+                $this->assertCount(1, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_gc_reconn));
             } finally {
                 if ($prev_mode === null) {
                     unset($_SESSION['glpi_use_mode']);

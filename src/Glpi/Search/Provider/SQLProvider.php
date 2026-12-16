@@ -6135,13 +6135,7 @@ final class SQLProvider implements SearchProviderInterface
         Profiler::getInstance()->start('SQLProvider::constructData', Profiler::CATEGORY_SEARCH);
         // Use a ReadOnly connection if available and configured to be used
         $DBread = DBConnection::getReadConnection();
-        /** @var \WeakMap<\DBmysql, bool>|null $group_concat_configured */
-        static $group_concat_configured = null;
-        $group_concat_configured ??= new \WeakMap();
-        if (!isset($group_concat_configured[$DBread])) {
-            $DBread->doQuery("SET SESSION group_concat_max_len = 8194304;");
-            $group_concat_configured[$DBread] = true;
-        }
+        $DBread->ensureGroupConcatMaxLen(8194304);
 
         $DBread->execution_time = true;
         $stmt = $DBread->prepare($data['sql']['search']->getQuery());
