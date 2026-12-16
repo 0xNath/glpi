@@ -10634,6 +10634,7 @@ CREATE TABLE `glpi_users_sessionhistories` (
     `logout_reason` enum('user', 'admin', 'expired') DEFAULT NULL,
     `users_id_revoked_by` int unsigned DEFAULT NULL,
     PRIMARY KEY (`id`),
+    KEY `login_session_uid` (`login_session_uid`),
     KEY `users_id` (`users_id`, `logged_in_at` DESC),
     KEY `users_id_revoked_by` (`users_id_revoked_by`),
     KEY `logged_out_at` (`logged_out_at`)
