@@ -6215,7 +6215,7 @@ class CommonDBTM extends CommonGLPI
     {
         $table      = static::getTable();
         $name_field = static::getNameField();
-        $filter     = strtolower($filter);
+        $filter     = str_replace(['\\', '%', '_'], ['\\\\', '\%', '\_'], mb_strtolower($filter));
 
         return [
             'RAW' => [

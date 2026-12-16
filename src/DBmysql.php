@@ -54,6 +54,7 @@ use function Safe\fopen;
 use function Safe\fread;
 use function Safe\ini_get;
 use function Safe\preg_match;
+use function Safe\preg_match_all;
 use function Safe\preg_replace;
 use function Safe\preg_split;
 
@@ -1253,18 +1254,12 @@ class DBmysql
             return $name->getValue();
         }
 
-        // handle aliases
+        // handle aliases (separator must be whitespace or backtick, never literal `|`)
         $name_matches = [];
-        if (preg_match('/^(?<name>.+[\s|`])AS(?<alias>[\s|`].+)$/i', $name, $name_matches) === 1) {
+        if (preg_match('/^(?<name>.+[\s`])AS(?<alias>[\s`].+)$/i', $name, $name_matches) === 1) {
             $name = rtrim($name_matches['name']);
             $alias = ltrim($name_matches['alias']);
             return self::quoteName($name) . ' AS ' . self::quoteName($alias);
-        }
-
-        // handle names with multiple chunks (e.g. db.table.field or table.field)
-        if (strpos($name, '.')) {
-            $names = explode('.', $name);
-            return implode('.', array_map([self::class, 'quoteName'], $names));
         }
 
         // do not quote wildcard (*)
@@ -1272,9 +1267,22 @@ class DBmysql
             return $name;
         }
 
-        // do not quote already quoted names
-        if (preg_match('/^`[^`]+`$/', $name) === 1) {
+        // do not quote or split a single already-quoted identifier (including `` `foo.bar` ``)
+        if (preg_match('/^`(?:[^`]|``)+`$/', $name) === 1) {
             return $name;
+        }
+
+        // handle dotted sequence of already-quoted chunks (e.g. `` `my.table`.`my.field` `` or `` `table`.* ``)
+        if (preg_match('/^(?:`(?:[^`]|``)+`|\*)(?:\.(?:`(?:[^`]|``)+`|\*))+$/', $name) === 1) {
+            $segments = [];
+            preg_match_all('/`(?:[^`]|``)+`|\*/', $name, $segments);
+            return implode('.', array_map([self::class, 'quoteName'], $segments[0]));
+        }
+
+        // handle names with multiple unquoted chunks (e.g. db.table.field or table.field)
+        if (strpos($name, '.')) {
+            $names = explode('.', $name);
+            return implode('.', array_map([self::class, 'quoteName'], $names));
         }
 
         // escape backticks by doubling them
@@ -1530,12 +1538,30 @@ class DBmysql
      */
     public function buildUpdateOrInsert($table, $params, $where, $onlyone = true): Update|Insert
     {
-        $req = $this->request(array_merge(['FROM' => $table], $where));
-        $data = array_merge($where, $params);
+        $req = $this->request([
+            'SELECT' => [new QueryExpression('1')],
+            'FROM'   => $table,
+            'WHERE'  => $where,
+            'LIMIT'  => $onlyone ? 2 : 1,
+        ]);
+
+        $where_defaults = [];
+        foreach ($where as $key => $val) {
+            if (
+                is_string($key)
+                && !in_array($key, ['OR', 'AND', 'NOT', 'FKEY', 'ON', 'RAW'], true)
+                && !is_array($val)
+            ) {
+                $where_defaults[$key] = $val;
+            }
+        }
+        $insert_data = array_merge($where_defaults, $params);
+
         if ($req->count() == 0) {
-            return $this->buildInsert($table, $data);
+            return $this->buildInsert($table, $insert_data);
         } elseif ($req->count() == 1 || !$onlyone) {
-            return $this->buildUpdate($table, $data, $where);
+            $update_data = $params !== [] ? $params : $insert_data;
+            return $this->buildUpdate($table, $update_data, $where);
         } else {
             throw new RuntimeException('Update would change too many rows!');
         }
