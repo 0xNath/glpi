@@ -1454,11 +1454,13 @@ class Config extends CommonDBTM
 
         // Read raw rows first so repeated calls never double-decode HTML entities,
         // and catch errno 1146 (ER_NO_SUCH_TABLE) on pre-install databases without scanning information_schema.
+        $previous_must_unsanitize = (bool) ($CFG_GLPI['must_unsanitize_db_data'] ?? false);
         $DB->setMustUnsanitizeData(false);
         try {
             $iterator = $DB->request(['FROM' => 'glpi_configs']);
         } catch (StatementException|QueryException $e) {
-            if ($DB->errno() === 1146) {
+            $DB->setMustUnsanitizeData($previous_must_unsanitize);
+            if ($e->getCode() === 1146 || $DB->errno() === 1146) {
                 return false;
             }
             throw $e;

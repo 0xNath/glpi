@@ -398,6 +398,33 @@ class FrontEndAssetsExtensionTest extends GLPITestCase
                 $before
             );
             $this->assertCount(0, $queries, 'customCss() must not scan information_schema.tables or SELECT * FROM glpi_entities');
+
+            // Also verify non-empty custom CSS rendering when enable_custom_css = 1.
+            $root_entity = new \Entity();
+            $this->assertTrue($root_entity->update([
+                'id'                => 0,
+                'enable_custom_css' => 1,
+                'custom_css_code'   => 'body { color: #123456; }',
+            ]));
+            try {
+                \Entity::getUsedConfig('enable_custom_css', 0);
+                \Entity::getUsedConfig('enable_custom_css', 0, 'custom_css_code');
+
+                $DB->clearSchemaCache();
+                $before_enabled = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $this->assertSame('<style>body { color: #123456; }</style>', $ext->customCss());
+                $enabled_queries = array_slice(
+                    \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                    $before_enabled
+                );
+                $this->assertCount(0, $enabled_queries, 'Enabled customCss() must render cached CSS with 0 SQL queries');
+            } finally {
+                $root_entity->update([
+                    'id'                => 0,
+                    'enable_custom_css' => 0,
+                    'custom_css_code'   => '',
+                ]);
+            }
         } finally {
             if ($prev_mode === null) {
                 unset($_SESSION['glpi_use_mode']);

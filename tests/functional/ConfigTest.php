@@ -1108,8 +1108,35 @@ class ConfigTest extends DbTestCase
             );
             $this->assertTrue(Config::loadLegacyConfiguration());
             $this->assertSame('A &#38; B &#38;#60;tag&#38;#62;', Config::getConfigurationValue('core', 'boot_unsanitize_probe'));
+            // When glpi_configs is missing (StatementException code 1146 even if $DB->errno() was cleared to 0),
+            // loadLegacyConfiguration() must return false cleanly instead of throwing.
+            $DB = new class extends \DB {
+                public function __construct()
+                {
+                    $this->connected = true;
+                }
+
+                public function request($criteria)
+                {
+                    throw new \Glpi\Exception\Database\StatementException("Table 'glpi_configs' doesn't exist", 1146);
+                }
+
+                public function errno()
+                {
+                    return 0;
+                }
+            };
+            $this->assertFalse(Config::loadLegacyConfiguration());
         } finally {
             $DB = $original_db;
+            $DB->delete('glpi_configs', ['context' => 'core', 'name' => 'boot_unsanitize_probe']);
+            $DB->updateOrInsert(
+                'glpi_configs',
+                ['value' => '0'],
+                ['context' => 'core', 'name' => 'must_unsanitize_db_data']
+            );
+            unset($CFG_GLPI['boot_unsanitize_probe']);
+            Config::loadLegacyConfiguration();
             $DB->setMustUnsanitizeData(false);
             Session::loadLanguage('en_GB', true);
             if ($prev_mode === null) {
