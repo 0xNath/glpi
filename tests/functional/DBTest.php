@@ -56,6 +56,84 @@ class DBTest extends GLPITestCase
         $this->assertFalse($instance->tableExists('fakeTable'));
     }
 
+    public function testSchemaMetadataPersistsAcrossConnectionsAndInvalidatesOnClear(): void
+    {
+        $make_counting_db = static fn() => new class extends \DB {
+            public int $list_tables_calls = 0;
+            public int $show_columns_calls = 0;
+
+            public function listTables($table = 'glpi\_%', array $where = [])
+            {
+                $this->list_tables_calls++;
+                return parent::listTables($table, $where);
+            }
+
+            public function doQuery($query): true|\mysqli_result
+            {
+                if (is_string($query) && str_starts_with($query, 'SHOW COLUMNS FROM ')) {
+                    $this->show_columns_calls++;
+                }
+                return parent::doQuery($query);
+            }
+        };
+
+        // Connection 1 warms persistent schema cache in $GLPI_CACHE.
+        $db1 = $make_counting_db();
+        try {
+            $this->assertTrue($db1->tableExists('glpi_configs'));
+            $this->assertFalse($db1->tableExists('glpi_plugin_nonexistent_schema_cache'));
+            $fields1 = $db1->listFields('glpi_configs');
+            $this->assertArrayHasKey('value', $fields1);
+            $this->assertSame(1, $db1->list_tables_calls);
+            $this->assertSame(1, $db1->show_columns_calls);
+
+            // Connection 2 (simulating a new HTTP request) must hit $GLPI_CACHE with 0 SQL queries.
+            $db2 = $make_counting_db();
+            try {
+                $this->assertTrue($db2->tableExists('glpi_configs'));
+                $this->assertFalse($db2->tableExists('glpi_plugin_nonexistent_schema_cache'));
+                $this->assertSame($fields1, $db2->listFields('glpi_configs'));
+                $this->assertTrue($db2->fieldExists('glpi_configs', 'context'));
+                $this->assertSame(0, $db2->list_tables_calls, 'tableExists() must hit persistent schema cache on new connection');
+                $this->assertSame(0, $db2->show_columns_calls, 'listFields() must hit persistent schema cache on new connection');
+
+                // Explicit $usecache = false must bypass persistent cache.
+                $this->assertTrue($db2->tableExists('glpi_configs', false));
+                $this->assertArrayHasKey('name', $db2->listFields('glpi_configs', false));
+                $this->assertSame(1, $db2->list_tables_calls);
+                $this->assertSame(1, $db2->show_columns_calls);
+
+                // disableTableCaching() must bypass persistent cache.
+                $db_nocache = $make_counting_db();
+                try {
+                    $db_nocache->disableTableCaching();
+                    $this->assertTrue($db_nocache->tableExists('glpi_configs'));
+                    $this->assertArrayHasKey('id', $db_nocache->listFields('glpi_configs'));
+                    $this->assertSame(1, $db_nocache->list_tables_calls);
+                    $this->assertSame(1, $db_nocache->show_columns_calls);
+                } finally {
+                    $db_nocache->close();
+                }
+
+                // clearSchemaCache() must invalidate persistent cache for subsequent connections.
+                $db1->clearSchemaCache();
+                $db3 = $make_counting_db();
+                try {
+                    $this->assertTrue($db3->tableExists('glpi_configs'));
+                    $this->assertArrayHasKey('value', $db3->listFields('glpi_configs'));
+                    $this->assertSame(1, $db3->list_tables_calls);
+                    $this->assertSame(1, $db3->show_columns_calls);
+                } finally {
+                    $db3->close();
+                }
+            } finally {
+                $db2->close();
+            }
+        } finally {
+            $db1->close();
+        }
+    }
+
     public function testSslConnectionIsNeverPlaintext()
     {
         // SSL enabled without any key, certificate, CA, CA path nor cipher.
