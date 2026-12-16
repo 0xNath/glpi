@@ -406,19 +406,20 @@ class CommonDBTM extends CommonGLPI
             $table_fields = $DB->listFields($table);
             $result_fields = $iter->fetchFields();
             if ($table_fields !== [] && count($result_fields) === count($table_fields)) {
-                $matched = 0;
+                $seen_fields = [];
                 foreach ($result_fields as $field_info) {
                     if (
-                        ($field_info->orgtable === $table || $field_info->table === $table)
+                        ($field_info->orgtable === $table || ($field_info->orgtable === '' && $field_info->table === $table))
                         && $field_info->name === $field_info->orgname
                         && isset($table_fields[$field_info->name])
+                        && !isset($seen_fields[$field_info->name])
                     ) {
-                        $matched++;
+                        $seen_fields[$field_info->name] = true;
                     } else {
                         break;
                     }
                 }
-                $can_hydrate_directly = ($matched === count($table_fields));
+                $can_hydrate_directly = (count($seen_fields) === count($table_fields));
             }
         }
 

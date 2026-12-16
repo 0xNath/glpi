@@ -3153,6 +3153,25 @@ class CommonDBTMTest extends DbTestCase
             $this->assertSame([$s1->getID(), $s2->getID()], [$iter_items[0]->getID(), $iter_items[1]->getID()]);
             $this->assertCount(0, $iter_queries, 'getFromIter() on SELECT * must not execute N+1 getFromDB() queries');
 
+            // And getFromIter() on a LEFT JOIN with colliding column names (`name`) must fall back safely to getFromDB()
+            // instead of letting the joined entity `name` overwrite the supplier `name`.
+            $join_iter = $DB->request([
+                'SELECT'    => [\Supplier::getTable() . '.*', \Entity::getTable() . '.name'],
+                'FROM'      => \Supplier::getTable(),
+                'LEFT JOIN' => [
+                    \Entity::getTable() => [
+                        'ON' => [
+                            \Supplier::getTable() => 'entities_id',
+                            \Entity::getTable()   => 'id',
+                        ],
+                    ],
+                ],
+                'WHERE'     => [\Supplier::getTable() . '.id' => $s1->getID()],
+            ]);
+            $joined_items = iterator_to_array(\Supplier::getFromIter($join_iter), false);
+            $this->assertCount(1, $joined_items);
+            $this->assertSame('ORM Supplier 1', $joined_items[0]->fields['name']);
+
             // 4. AssignableItem::updateGroupFields() must execute 0 glpi_groups_items queries when group inputs are absent.
             $before_add = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $comp = new \Computer();
