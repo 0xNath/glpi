@@ -582,23 +582,41 @@ PHP,
             $this->assertSame(['host' => 'p:::1', 'port' => 3307, 'socket' => null], $parsed_ipv6);
             $parsed_bare_ipv6 = $this->callPrivateMethod($DB, 'parseHostPortSocket', '::1');
             $this->assertSame(['host' => '::1', 'port' => null, 'socket' => null], $parsed_bare_ipv6);
+            $parsed_persistent_sock = $this->callPrivateMethod($DB, 'parseHostPortSocket', 'p::/var/run/mysqld/mysqld.sock');
+            $this->assertSame('p:localhost', $parsed_persistent_sock['host']);
+            $this->assertSame('/var/run/mysqld/mysqld.sock', $parsed_persistent_sock['socket']);
 
-            // 5. Unreachable DBReplica must report disconnected sentinel (> 1000000000) even when glpi_logs is empty.
+            // 5. Unreachable DBReplica must report disconnected sentinel (> 1000000000) even when glpi_logs is empty,
+            //    and repeated getReadConnection() calls must memoize the failure without re-connecting on every call.
             if (!class_exists('DBReplica', false)) {
-                eval('class DBReplica extends DBmysql { public $dbhost = "127.0.0.1:1"; public $dbuser = "nobody"; public $dbpassword = ""; public $dbdefault = "none"; public $replica = true; }');
+                eval('class DBReplica extends DBmysql { public static int $connect_attempts = 0; public $dbhost = "127.0.0.1:1"; public $dbuser = "nobody"; public $dbpassword = ""; public $dbdefault = "none"; public $replica = true; public function connect($choice = null) { self::$connect_attempts++; parent::connect($choice); } }');
             }
             $replica_file = GLPI_CONFIG_DIR . '/' . \DBConnection::DBREPLICA_FILE;
             $had_replica_file = file_exists($replica_file);
             if (!$had_replica_file) {
-                file_put_contents($replica_file, "<?php
-");
+                file_put_contents($replica_file, "<?php\n");
             }
+            $prev_use_replica = $GLOBALS['CFG_GLPI']['use_replica_for_search'] ?? 0;
+            $GLOBALS['CFG_GLPI']['use_replica_for_search'] = 4;
+            \DBConnection::resetReadConnectionCache();
             $DB->beginTransaction();
             try {
+                if (property_exists('DBReplica', 'connect_attempts')) {
+                    \DBReplica::$connect_attempts = 0;
+                }
+                $this->assertSame($DB, \DBConnection::getReadConnection());
+                $this->assertSame($DB, \DBConnection::getReadConnection());
+                $this->assertSame($DB, \DBConnection::getReadConnection());
+                if (property_exists('DBReplica', 'connect_attempts')) {
+                    $this->assertSame(1, \DBReplica::$connect_attempts, 'Unreachable replica failure must be memoized across getReadConnection() calls');
+                }
+
                 $DB->doQuery('DELETE FROM `glpi_logs`');
                 $this->assertGreaterThan(1000000000, \DBConnection::getReplicateDelay());
             } finally {
                 $DB->rollBack();
+                $GLOBALS['CFG_GLPI']['use_replica_for_search'] = $prev_use_replica;
+                \DBConnection::resetReadConnectionCache();
                 if (!$had_replica_file && file_exists($replica_file)) {
                     unlink($replica_file);
                 }

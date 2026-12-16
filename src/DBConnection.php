@@ -86,6 +86,8 @@ class DBConnection extends CommonGLPI
 
     private static ?DBmysql $read_connection = null;
 
+    private static bool $read_connection_checked = false;
+
 
     public static function getTypeName($nb = 0)
     {
@@ -473,6 +475,7 @@ class DBConnection extends CommonGLPI
             self::$read_connection->close();
         }
         self::$read_connection = null;
+        self::$read_connection_checked = false;
     }
 
 
@@ -550,12 +553,15 @@ class DBConnection extends CommonGLPI
             && !$DB->isReplica()
             && self::isDBReplicaActive()
         ) {
-            if (self::$read_connection !== null && self::$read_connection->connected) {
-                return self::$read_connection;
+            if (self::$read_connection_checked) {
+                return (self::$read_connection !== null && self::$read_connection->connected)
+                    ? self::$read_connection
+                    : $DB;
             }
 
             include_once(GLPI_CONFIG_DIR . "/" . self::DBREPLICA_FILE);
             $DBread = new DBReplica();
+            self::$read_connection_checked = true;
 
             if ($DBread->connected) {
                 $sql = [
@@ -741,8 +747,7 @@ class DBConnection extends CommonGLPI
 
         // Get replica status
         include_once(GLPI_CONFIG_DIR . "/" . self::DBREPLICA_FILE);
-        $db_replica_config = new DBReplica();
-        $db_replica_config->close();
+        $db_replica_config = (new \ReflectionClass('DBReplica'))->newInstanceWithoutConstructor();
 
         $hosts = is_array($db_replica_config->dbhost) ? $db_replica_config->dbhost : [$db_replica_config->dbhost];
         foreach ($hosts as $num => $host) {
@@ -837,7 +842,8 @@ class DBConnection extends CommonGLPI
         // 1 the main database is available
         // 2 the replica database is configured
         if (!$DB->isReplica() && self::isDBReplicaActive()) {
-            $DBreplica = self::getDBReplicaConf();
+            include_once(GLPI_CONFIG_DIR . "/" . self::DBREPLICA_FILE);
+            $DBreplica = (new \ReflectionClass('DBReplica'))->newInstanceWithoutConstructor();
             if (is_array($DBreplica->dbhost)) {
                 $hosts = $DBreplica->dbhost;
             } else {
@@ -883,7 +889,8 @@ class DBConnection extends CommonGLPI
      **/
     public static function showAllReplicateDelay($no_display = false)
     {
-        $DBreplica = self::getDBReplicaConf();
+        include_once(GLPI_CONFIG_DIR . "/" . self::DBREPLICA_FILE);
+        $DBreplica = (new \ReflectionClass('DBReplica'))->newInstanceWithoutConstructor();
         $hosts = is_array($DBreplica->dbhost) ? $DBreplica->dbhost : [$DBreplica->dbhost];
         $output = '';
 

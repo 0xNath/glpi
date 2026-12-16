@@ -217,7 +217,8 @@ final class StatusChecker
             ];
             // Check replica SQL server connection
             if (DBConnection::isDBReplicaActive()) {
-                $DBReplica = DBConnection::getDBReplicaConf();
+                include_once(GLPI_CONFIG_DIR . "/" . DBConnection::DBREPLICA_FILE);
+                $DBReplica = (new \ReflectionClass('DBReplica'))->newInstanceWithoutConstructor();
                 if (is_array($DBReplica->dbhost)) {
                     $hosts = $DBReplica->dbhost;
                 } else {

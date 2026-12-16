@@ -388,8 +388,12 @@ class DBmysql
             return ['host' => $persistent_prefix . $hostname, 'port' => (int) $rest, 'socket' => null];
         }
 
+        $effective_host = ($persistent_prefix !== '' && $hostname === '')
+            ? 'localhost'
+            : $hostname;
+
         return [
-            'host'   => $persistent_prefix . $hostname,
+            'host'   => $persistent_prefix . $effective_host,
             'port'   => (int) ini_get('mysqli.default_port'),
             'socket' => $rest,
         ];
