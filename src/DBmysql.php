@@ -290,6 +290,7 @@ class DBmysql
     public function connect($choice = null)
     {
         $this->connected = false;
+        $this->transaction_level = 0;
 
         // Do not trigger errors nor throw exceptions at PHP level
         // as we already extract error and log while fetching result.
@@ -418,7 +419,7 @@ class DBmysql
             }
             $this->affected_rows = (int) $this->dbh->affected_rows;
 
-            if (preg_match('/^\s*(ALTER|CREATE|DROP|RENAME)\s+/i', $query) === 1) {
+            if (preg_match('/^(ALTER|CREATE|DROP|RENAME)\s+/i', $this->stripLeadingSqlComments($query)) === 1) {
                 $this->clearSchemaCache();
             }
         }
@@ -485,6 +486,7 @@ class DBmysql
      */
     public function prepare($query)
     {
+        $this->checkForDDLInsideTransaction((string) $query);
         $res = $this->dbh->prepare($query);
         if (!$res) {
             throw new StatementException(
@@ -978,10 +980,13 @@ class DBmysql
      */
     public function close()
     {
+        $closed = false;
         if ($this->connected && isset($this->dbh)) {
-            return $this->dbh->close();
+            $closed = $this->dbh->close();
         }
-        return false;
+        $this->connected = false;
+        $this->transaction_level = 0;
+        return $closed;
     }
 
     /**
@@ -1114,7 +1119,7 @@ class DBmysql
      */
     public function getLock($name)
     {
-        $name          = $this->quote($this->dbdefault . '.' . $name);
+        $name          = $this->quote($this->formatLockName((string) $name));
         $query         = "SELECT GET_LOCK($name, 0)";
         /** @var mysqli_result $result */
         $result        = $this->doQuery($query);
@@ -1134,13 +1139,26 @@ class DBmysql
      */
     public function releaseLock($name)
     {
-        $name          = $this->quote($this->dbdefault . '.' . $name);
+        $name          = $this->quote($this->formatLockName((string) $name));
         $query         = "SELECT RELEASE_LOCK($name)";
         /** @var mysqli_result $result */
         $result        = $this->doQuery($query);
         [$lock_ok] = $this->fetchRow($result);
 
-        return $lock_ok;
+        return (bool) $lock_ok;
+    }
+
+    /**
+     * Format a database-scoped lock name bounded to MySQL's 64-character `GET_LOCK` limit.
+     */
+    private function formatLockName(string $name): string
+    {
+        $fullname = $this->dbdefault . '.' . $name;
+        if (strlen($fullname) > 64) {
+            return substr($fullname, 0, 31) . ':' . substr(hash('sha256', $fullname), 0, 32);
+        }
+
+        return $fullname;
     }
 
 
@@ -1776,6 +1794,9 @@ class DBmysql
         if ($success) {
             $this->transaction_level--;
         } else {
+            if ($this->isInNestedTransaction() && $this->dbh->errno === 1305) {
+                $this->transaction_level--;
+            }
             $exception = new RuntimeException("Failed to commit transaction.");
             ;
 
@@ -1825,8 +1846,11 @@ class DBmysql
             $savepoint = $this->formatAndQuoteSavePointName(
                 $this->transaction_level
             );
-            $this->doQuery("ROLLBACK TO $savepoint");
-            $this->transaction_level--;
+            try {
+                $this->doQuery("ROLLBACK TO $savepoint");
+            } finally {
+                $this->transaction_level--;
+            }
         }
     }
 
@@ -2368,7 +2392,11 @@ class DBmysql
             return;
         }
 
-        if (preg_match('/^\s*(ALTER|CREATE|DROP|RENAME|TRUNCATE)\s+/i', $query)) {
+        $stripped = $this->stripLeadingSqlComments($query);
+        if (
+            preg_match('/^(ALTER|CREATE|DROP|RENAME|TRUNCATE)\s+/i', $stripped) === 1
+            && preg_match('/^(CREATE|DROP)\s+TEMPORARY\s+TABLE\b/i', $stripped) !== 1
+        ) {
             throw new RuntimeException(
                 sprintf(
                     'DDL statement executed inside a transaction will cause an implicit commit: "%s".',
@@ -2376,6 +2404,42 @@ class DBmysql
                 )
             );
         }
+    }
+
+    /**
+     * Strip leading SQL comments and unwrap MySQL executable comments (`/*!50000 ... * /`).
+     */
+    private function stripLeadingSqlComments(string $query): string
+    {
+        $stripped = ltrim($query);
+        while ($stripped !== '') {
+            if (str_starts_with($stripped, '--') || str_starts_with($stripped, '#')) {
+                $newline = strpos($stripped, "\n");
+                $stripped = $newline === false ? '' : ltrim(substr($stripped, $newline + 1));
+                continue;
+            }
+            if (str_starts_with($stripped, '/*!')) {
+                $end = strpos($stripped, '*/');
+                if ($end === false) {
+                    break;
+                }
+                $inner = substr($stripped, 3, $end - 3);
+                $inner = preg_replace('/^\d{5,6}\s*/', '', $inner);
+                $stripped = ltrim($inner . ' ' . substr($stripped, $end + 2));
+                continue;
+            }
+            if (str_starts_with($stripped, '/*')) {
+                $end = strpos($stripped, '*/');
+                if ($end === false) {
+                    break;
+                }
+                $stripped = ltrim(substr($stripped, $end + 2));
+                continue;
+            }
+            break;
+        }
+
+        return $stripped;
     }
 
     /**
