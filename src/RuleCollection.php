@@ -288,13 +288,12 @@ class RuleCollection extends CommonDBTM
     {
         global $DB;
 
-        if ($this->RuleList === null) {
-            $this->RuleList = SingletonRuleList::getInstance(
-                static::getRuleClassName(),
-                $this->entity
-            );
-        }
-        $need = 1 + ($retrieve_criteria ? 2 : 0) + ($retrieve_action ? 4 : 0) + (8 * $condition);
+        $this->RuleList = SingletonRuleList::getInstance(
+            static::getRuleClassName(),
+            (int) $this->entity,
+            (int) $condition
+        );
+        $need = 1 + ($retrieve_criteria ? 2 : 0) + ($retrieve_action ? 4 : 0);
 
         // check if load required
         if (($need & $this->RuleList->load) != $need) {
@@ -904,6 +903,7 @@ TWIG, $twig_params);
                 'ranking'   => ['>', $ranking],
             ]
         );
+        SingletonRuleList::reset();
         return $result;
     }
 

@@ -110,6 +110,7 @@ class RuleAction extends CommonDBChild
     public function post_addItem()
     {
         parent::post_addItem();
+        SingletonRuleList::reset();
         if (
             isset($this->input['rules_id'])
             && ($realrule = Rule::getRuleObjectByID($this->input['rules_id']))
@@ -120,9 +121,22 @@ class RuleAction extends CommonDBChild
         }
     }
 
+    public function post_updateItem($history = true)
+    {
+        parent::post_updateItem($history);
+        SingletonRuleList::reset();
+    }
+
+    public function post_deleteFromDB()
+    {
+        parent::post_deleteFromDB();
+        SingletonRuleList::reset();
+    }
+
     public function post_purgeItem()
     {
         parent::post_purgeItem();
+        SingletonRuleList::reset();
         if (
             isset($this->fields['rules_id'])
             && ($realrule = Rule::getRuleObjectByID($this->fields['rules_id']))

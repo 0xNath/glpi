@@ -2065,13 +2065,27 @@ TWIG, $twig_params);
     public function post_addItem()
     {
         parent::post_addItem();
+        SingletonRuleList::reset();
         $this->handleRankChange(true);
     }
 
     public function post_updateItem($history = true)
     {
         parent::post_updateItem($history);
+        SingletonRuleList::reset();
         $this->handleRankChange();
+    }
+
+    public function post_deleteFromDB()
+    {
+        parent::post_deleteFromDB();
+        SingletonRuleList::reset();
+    }
+
+    public function post_purgeItem()
+    {
+        parent::post_purgeItem();
+        SingletonRuleList::reset();
     }
 
     /**
@@ -3199,6 +3213,7 @@ TWIG, ['label' => $this->getTitle()]);
                     $fieldfield => ['LIKE', $field],
                 ]
             );
+            SingletonRuleList::reset();
         } else {
             $iterator = $DB->request([
                 'SELECT' => [$fieldid],
@@ -3569,6 +3584,7 @@ TWIG, ['label' => $this->getTitle()]);
             if (!$DB->delete(self::getTable(), $where, $joins)) {
                 return false; // Do not continue if reset failed
             }
+            SingletonRuleList::reset();
         }
 
         $xml = $this->getDefaultRules();
