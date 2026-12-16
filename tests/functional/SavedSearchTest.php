@@ -469,4 +469,51 @@ class SavedSearchTest extends DbTestCase
         }
         $this->assertFalse((new SavedSearch())->can($own->getID(), READNOTE));
     }
+
+    public function testSavedSearchExecutionTimeAndOncePerConnectionGroupConcat(): void
+    {
+        $this->login();
+
+        $saved = new \SavedSearch();
+        $saved_id = $saved->add([
+            'name'         => 'Telemetry saved search',
+            'type'         => \SavedSearch::SEARCH,
+            'itemtype'     => \Ticket::class,
+            'users_id'     => \Session::getLoginUserID(),
+            'is_private'   => 1,
+            'entities_id'  => 0,
+            'is_recursive' => 1,
+            'url'          => 'front/ticket.php?itemtype=Ticket&is_deleted=0&as_map=0&browse=0&criteria[0][link]=AND&criteria[0][field]=1&criteria[0][searchtype]=contains&criteria[0][value]=test',
+            'do_count'     => \SavedSearch::COUNT_YES,
+        ]);
+        $this->assertGreaterThan(0, $saved_id);
+        $this->assertTrue($saved->getFromDB($saved_id));
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        try {
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $data1 = $saved->execute(true);
+            $data2 = $saved->execute(true);
+
+            $this->assertIsFloat($data1['data']['execution_time'], 'SQLProvider execution_time must be a float duration, not bool(true)');
+            $this->assertIsFloat($data2['data']['execution_time']);
+
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before
+            );
+            $group_concat_sets = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'group_concat_max_len')
+            );
+            $this->assertLessThanOrEqual(1, count($group_concat_sets), 'SET SESSION group_concat_max_len must run at most once per connection');
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
 }

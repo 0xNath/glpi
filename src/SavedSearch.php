@@ -1119,7 +1119,7 @@ class SavedSearch extends CommonDBTM implements ExtraVisibilityCriteria
                     try {
                         $self->fields = $row;
                         if ($data = $self->execute(true)) {
-                            $execution_time = $data['data']['execution_time'];
+                            $execution_time = (int) round((float) $data['data']['execution_time']);
 
                             $DB->executeStatement(
                                 $stmt,

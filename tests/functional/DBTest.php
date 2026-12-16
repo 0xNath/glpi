@@ -1339,4 +1339,62 @@ SQL,
         $this->assertSame(count($rows), $query['rows']);
         $this->assertSame(3, $query['rows']);
     }
+
+    public function testPreparedExecutionTimeCachedGetVersionAndListIndexes(): void
+    {
+        $db = new \DB();
+        try {
+            // 1. executeStatement() must record float duration in $db->execution_time when enabled.
+            $db->execution_time = true;
+            iterator_to_array($db->request(['FROM' => 'glpi_configs', 'LIMIT' => 2]));
+            $this->assertIsFloat($db->execution_time, 'Prepared statement execution must update $DB->execution_time to float ms');
+            $this->assertGreaterThanOrEqual(0.0, $db->execution_time);
+            $db->execution_time = false;
+
+            // 2. getVersion() caches per connection while getVersion(false) forces a live query (used by keepDbConnectionAlive).
+            $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+            $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+            try {
+                $v1 = $db->getVersion();
+                $before = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $v2 = $db->getVersion();
+                $this->assertSame($v1, $v2);
+                $this->assertCount(0, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before));
+
+                $before_live = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $v3 = $db->getVersion(false);
+                $this->assertSame($v1, $v3);
+                $this->assertCount(1, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_live));
+
+                // 3. listIndexes() caches SHOW INDEX per table and invalidates on clearSchemaCache().
+                global $DB;
+                $idx1 = $DB->listIndexes('glpi_users_sessions');
+                $this->assertNotEmpty($idx1);
+                $before_idx = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $this->assertTrue((new \DbUtils())->isIndex('glpi_users_sessions', 'login_session_uid'));
+                $this->assertFalse((new \DbUtils())->isIndex('glpi_users_sessions', 'nonexistent_idx'));
+                $idx_queries = array_filter(
+                    array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_idx),
+                    static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'SHOW INDEX')
+                );
+                $this->assertCount(0, $idx_queries, 'isIndex() must reuse cached listIndexes()');
+
+                $DB->clearSchemaCache();
+                $before_clear_idx = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $this->assertNotEmpty($DB->listIndexes('glpi_users_sessions'));
+                $this->assertCount(1, array_filter(
+                    array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_clear_idx),
+                    static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'SHOW INDEX')
+                ));
+            } finally {
+                if ($prev_mode === null) {
+                    unset($_SESSION['glpi_use_mode']);
+                } else {
+                    $_SESSION['glpi_use_mode'] = $prev_mode;
+                }
+            }
+        } finally {
+            $db->close();
+        }
+    }
 }
