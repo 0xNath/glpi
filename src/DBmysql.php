@@ -321,17 +321,16 @@ class DBmysql
         // Add timeout option to avoid infinite connection
         $this->dbh->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5);
 
-        $hostport = explode(":", $host);
-        if (count($hostport) < 2) {
-            // Host
-            @$this->dbh->real_connect($host, $this->dbuser, rawurldecode($this->dbpassword), $this->dbdefault, null, null, $flags);
-        } elseif (intval($hostport[1]) > 0) {
-            // Host:port
-            @$this->dbh->real_connect($hostport[0], $this->dbuser, rawurldecode($this->dbpassword), $this->dbdefault, (int) $hostport[1], null, $flags);
-        } else {
-            // :Socket
-            @$this->dbh->real_connect($hostport[0], $this->dbuser, rawurldecode($this->dbpassword), $this->dbdefault, (int) ini_get('mysqli.default_port'), $hostport[1], $flags);
-        }
+        $parsed = $this->parseHostPortSocket((string) $host);
+        @$this->dbh->real_connect(
+            $parsed['host'],
+            $this->dbuser,
+            rawurldecode($this->dbpassword),
+            $this->dbdefault,
+            $parsed['port'],
+            $parsed['socket'],
+            $flags
+        );
 
         if (!$this->dbh->connect_error) {
             $this->setConnectionCharset();
@@ -346,6 +345,54 @@ class DBmysql
 
             $this->setTimezone(date_default_timezone_get());
         }
+    }
+
+    /**
+     * Parse a database host descriptor supporting persistent `p:` prefix, bracketed or bare IPv6,
+     * TCP port, or Unix domain socket.
+     *
+     * @return array{host: string, port: ?int, socket: ?string}
+     */
+    private function parseHostPortSocket(string $host): array
+    {
+        $persistent_prefix = '';
+        if (str_starts_with($host, 'p:')) {
+            $persistent_prefix = 'p:';
+            $host = substr($host, 2);
+        }
+
+        $matches = [];
+        if (preg_match('/^\[(?<ipv6>[^\]]+)\](?::(?<rest>.*))?$/', $host, $matches) === 1) {
+            $clean_host = $persistent_prefix . $matches['ipv6'];
+            $rest = $matches['rest'] ?? '';
+            if ($rest === '') {
+                return ['host' => $clean_host, 'port' => null, 'socket' => null];
+            }
+            if (ctype_digit($rest) && (int) $rest > 0) {
+                return ['host' => $clean_host, 'port' => (int) $rest, 'socket' => null];
+            }
+            return ['host' => $clean_host, 'port' => (int) ini_get('mysqli.default_port'), 'socket' => $rest];
+        }
+
+        if (substr_count($host, ':') >= 2) {
+            // Unbracketed IPv6 literal (e.g. `::1` or `p:::1`)
+            return ['host' => $persistent_prefix . $host, 'port' => null, 'socket' => null];
+        }
+
+        if (!str_contains($host, ':')) {
+            return ['host' => $persistent_prefix . $host, 'port' => null, 'socket' => null];
+        }
+
+        [$hostname, $rest] = explode(':', $host, 2);
+        if (ctype_digit($rest) && (int) $rest > 0) {
+            return ['host' => $persistent_prefix . $hostname, 'port' => (int) $rest, 'socket' => null];
+        }
+
+        return [
+            'host'   => $persistent_prefix . $hostname,
+            'port'   => (int) ini_get('mysqli.default_port'),
+            'socket' => $rest,
+        ];
     }
 
     /**

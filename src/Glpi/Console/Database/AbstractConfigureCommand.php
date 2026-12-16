@@ -388,7 +388,7 @@ abstract class AbstractConfigureCommand extends AbstractCommand
                 {
                     $this->dbhost     = $dbhost;
                     $this->dbuser     = $dbuser;
-                    $this->dbpassword = $dbpassword;
+                    $this->dbpassword = rawurlencode($dbpassword);
                     $this->dbdefault  = $dbdefault;
                     $this->dbssl      = $dbssl;
                     $this->dbsslkey   = $dbsslkey;
@@ -500,7 +500,7 @@ abstract class AbstractConfigureCommand extends AbstractCommand
             ) {
                 $this->dbhost     = $dbhost;
                 $this->dbuser     = $dbuser;
-                $this->dbpassword = $dbpassword;
+                $this->dbpassword = rawurlencode($dbpassword);
                 $this->dbdefault  = $dbdefault;
 
                 $this->use_timezones     = $use_timezones;

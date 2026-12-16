@@ -501,4 +501,110 @@ PHP,
             $this->assertEquals($contents, file_get_contents($path));
         }
     }
+
+    public function testIpv6HostParsingPasswordEncodingReplicaSslAndUnreachableDelay(): void
+    {
+        global $DB;
+
+        // 1. updateConfigProperties() must rawurlencode 'dbpassword' (including '%' and ';') so subsequent updates and rawurldecode() stay intact.
+        vfsStream::setup('config-dir', null, [
+            'config_db.php' => <<<'PHP'
+<?php
+class DB extends DBmysql {
+   public $dbuser = 'glpi';
+   public $dbpassword = 'old';
+   public $dbdefault = 'glpi';
+}
+PHP,
+        ]);
+        $this->assertTrue(\DBConnection::updateConfigProperties(
+            ['dbpassword' => 'p%41ss;word'],
+            false,
+            vfsStream::url('config-dir')
+        ));
+        $updated_cfg = file_get_contents(vfsStream::url('config-dir/config_db.php'));
+        $this->assertStringContainsString("public \$dbpassword = 'p%2541ss%3Bword';", $updated_cfg);
+
+        // Subsequent update on the same file must not be corrupted by ';' inside the password.
+        $this->assertTrue(\DBConnection::updateConfigProperties(
+            ['dbpassword' => 'next%20pass'],
+            false,
+            vfsStream::url('config-dir')
+        ));
+        $updated_cfg_2 = file_get_contents(vfsStream::url('config-dir/config_db.php'));
+        $this->assertStringContainsString("public \$dbpassword = 'next%2520pass';", $updated_cfg_2);
+
+        // 2. createReplicaConnectionFile() must propagate SSL parameters when enabled.
+        $this->assertTrue(\DBConnection::createReplicaConnectionFile(
+            'replica.example.org',
+            'glpi',
+            'secret',
+            'glpi_db',
+            false,
+            false,
+            true,
+            false,
+            false,
+            vfsStream::url('config-dir'),
+            true,
+            '/etc/ssl/client-key.pem',
+            '/etc/ssl/client-cert.pem',
+            '/etc/ssl/ca.pem',
+            '/etc/ssl/certs',
+            'ECDHE-RSA-AES256-GCM-SHA384'
+        ));
+        $replica_cfg = file_get_contents(vfsStream::url('config-dir/config_db_replica.php'));
+        $this->assertStringContainsString('public $dbssl = true;', $replica_cfg);
+        $this->assertStringContainsString("public \$dbsslca = '/etc/ssl/ca.pem';", $replica_cfg);
+
+        // 3. getDbInstanceUsingParameters() must rawurlencode password so '%41' is not decoded into 'A' by DBmysql::connect().
+        $temp_user = 'glpi_pct_' . bin2hex(random_bytes(3));
+        $pct_pass  = 'S3cr%41t;Pass!';
+        $DB->doQuery(sprintf("CREATE USER '%s'@'127.0.0.1' IDENTIFIED BY %s", $temp_user, $DB->quote($pct_pass)));
+        $DB->doQuery(sprintf("GRANT SELECT ON `%s`.* TO '%s'@'127.0.0.1'", $DB->dbdefault, $temp_user));
+        try {
+            $pct_db = \DBConnection::getDbInstanceUsingParameters('127.0.0.1', $temp_user, $pct_pass, $DB->dbdefault);
+            try {
+                $this->assertTrue($pct_db->connected, 'Password containing %XX hex sequence must connect via getDbInstanceUsingParameters()');
+            } finally {
+                $pct_db->close();
+            }
+
+            // 4. Persistent prefix `p:127.0.0.1:3306` and IPv6 `[::1]:3306` / `p:[::1]:3306` parsing in DBmysql.
+            $persistent_db = \DBConnection::getDbInstanceUsingParameters('p:127.0.0.1:3306', $temp_user, $pct_pass, $DB->dbdefault);
+            try {
+                $this->assertTrue($persistent_db->connected, 'Persistent host:port p:127.0.0.1:3306 must parse cleanly');
+            } finally {
+                $persistent_db->close();
+            }
+
+            $parsed_ipv6 = $this->callPrivateMethod($DB, 'parseHostPortSocket', 'p:[::1]:3307');
+            $this->assertSame(['host' => 'p:::1', 'port' => 3307, 'socket' => null], $parsed_ipv6);
+            $parsed_bare_ipv6 = $this->callPrivateMethod($DB, 'parseHostPortSocket', '::1');
+            $this->assertSame(['host' => '::1', 'port' => null, 'socket' => null], $parsed_bare_ipv6);
+
+            // 5. Unreachable DBReplica must report disconnected sentinel (> 1000000000) even when glpi_logs is empty.
+            if (!class_exists('DBReplica', false)) {
+                eval('class DBReplica extends DBmysql { public $dbhost = "127.0.0.1:1"; public $dbuser = "nobody"; public $dbpassword = ""; public $dbdefault = "none"; public $replica = true; }');
+            }
+            $replica_file = GLPI_CONFIG_DIR . '/' . \DBConnection::DBREPLICA_FILE;
+            $had_replica_file = file_exists($replica_file);
+            if (!$had_replica_file) {
+                file_put_contents($replica_file, "<?php
+");
+            }
+            $DB->beginTransaction();
+            try {
+                $DB->doQuery('DELETE FROM `glpi_logs`');
+                $this->assertGreaterThan(1000000000, \DBConnection::getReplicateDelay());
+            } finally {
+                $DB->rollBack();
+                if (!$had_replica_file && file_exists($replica_file)) {
+                    unlink($replica_file);
+                }
+            }
+        } finally {
+            $DB->doQuery(sprintf("DROP USER IF EXISTS '%s'@'127.0.0.1'", $temp_user));
+        }
+    }
 }

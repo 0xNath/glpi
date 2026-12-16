@@ -84,6 +84,8 @@ class DBConnection extends CommonGLPI
 
     protected static bool $notable = true;
 
+    private static ?DBmysql $read_connection = null;
+
 
     public static function getTypeName($nb = 0)
     {
@@ -286,7 +288,7 @@ class DBConnection extends CommonGLPI
             }
 
             foreach ($properties as $name => $value) {
-                if ($name === 'password' && is_string($value)) {
+                if (in_array($name, ['password', 'dbpassword'], true) && is_string($value)) {
                     $value = rawurlencode($value);
                 }
 
@@ -341,7 +343,13 @@ class DBConnection extends CommonGLPI
         bool $use_utf8mb4 = false,
         bool $allow_datetime = true,
         bool $allow_signed_keys = true,
-        string $config_dir = GLPI_CONFIG_DIR
+        string $config_dir = GLPI_CONFIG_DIR,
+        bool $dbssl = false,
+        ?string $dbsslkey = null,
+        ?string $dbsslcert = null,
+        ?string $dbsslca = null,
+        ?string $dbsslcapath = null,
+        ?string $dbsslcacipher = null
     ): bool {
         return self::createConfigFile(
             classname: 'DBReplica',
@@ -356,7 +364,13 @@ class DBConnection extends CommonGLPI
             use_utf8mb4: $use_utf8mb4,
             allow_datetime: $allow_datetime,
             allow_signed_keys: $allow_signed_keys,
-            config_dir: $config_dir
+            config_dir: $config_dir,
+            dbssl: $dbssl,
+            dbsslkey: $dbsslkey,
+            dbsslcert: $dbsslcert,
+            dbsslca: $dbsslca,
+            dbsslcapath: $dbsslcapath,
+            dbsslcacipher: $dbsslcacipher,
         );
     }
 
@@ -400,7 +414,14 @@ class DBConnection extends CommonGLPI
             $DB->log_deprecation_warnings,
             $DB->use_utf8mb4,
             $DB->allow_datetime,
-            $DB->allow_signed_keys
+            $DB->allow_signed_keys,
+            GLPI_CONFIG_DIR,
+            (bool) $DB->dbssl,
+            $DB->dbsslkey,
+            $DB->dbsslcert,
+            $DB->dbsslca,
+            $DB->dbsslcapath,
+            $DB->dbsslcacipher
         );
     }
 
@@ -419,7 +440,14 @@ class DBConnection extends CommonGLPI
             $DB->log_deprecation_warnings,
             $DB->use_utf8mb4,
             $DB->allow_datetime,
-            $DB->allow_signed_keys
+            $DB->allow_signed_keys,
+            GLPI_CONFIG_DIR,
+            (bool) $DB->dbssl,
+            $DB->dbsslkey,
+            $DB->dbsslcert,
+            $DB->dbsslca,
+            $DB->dbsslcapath,
+            $DB->dbsslcacipher
         );
     }
 
@@ -430,7 +458,21 @@ class DBConnection extends CommonGLPI
      */
     public static function deleteDBReplicaConfig(): void
     {
+        self::resetReadConnectionCache();
         unlink(GLPI_CONFIG_DIR . "/" . self::DBREPLICA_FILE);
+    }
+
+    /**
+     * Close and clear any memoized replica read connection.
+     */
+    public static function resetReadConnectionCache(): void
+    {
+        global $DB;
+
+        if (self::$read_connection !== null && self::$read_connection !== $DB) {
+            self::$read_connection->close();
+        }
+        self::$read_connection = null;
     }
 
 
@@ -443,8 +485,12 @@ class DBConnection extends CommonGLPI
     {
         global $DB;
 
+        self::resetReadConnectionCache();
         if (self::isDBReplicaActive()) {
             include_once(GLPI_CONFIG_DIR . "/" . self::DBREPLICA_FILE);
+            if ($DB instanceof DBmysql && $DB->connected) {
+                $DB->close();
+            }
             $DB = new DBReplica();
             return $DB->connected;
         }
@@ -470,6 +516,10 @@ class DBConnection extends CommonGLPI
     {
         global $DB;
 
+        self::resetReadConnectionCache();
+        if ($DB instanceof DBmysql && $DB->connected) {
+            $DB->close();
+        }
         $DB = new DB();
         return $DB->connected;
     }
@@ -500,6 +550,10 @@ class DBConnection extends CommonGLPI
             && !$DB->isReplica()
             && self::isDBReplicaActive()
         ) {
+            if (self::$read_connection !== null && self::$read_connection->connected) {
+                return self::$read_connection;
+            }
+
             include_once(GLPI_CONFIG_DIR . "/" . self::DBREPLICA_FILE);
             $DBread = new DBReplica();
 
@@ -512,17 +566,16 @@ class DBConnection extends CommonGLPI
                 switch ($CFG_GLPI['use_replica_for_search']) {
                     case 3: // If synced or read-only account
                         if (Session::isReadOnlyAccount()) {
+                            self::$read_connection = $DBread;
                             return $DBread;
                         }
                         // no break
                     case 1: // If synced (all changes)
                         $replica  = $DBread->request($sql)->current();
                         $master = $DB->request($sql)->current();
-                        if (
-                            isset($replica['maxid']) && isset($master['maxid'])
-                            && ($replica['maxid'] == $master['maxid'])
-                        ) {
-                            // Latest Master change available on replica
+                        if (($replica['maxid'] ?? null) === ($master['maxid'] ?? null)) {
+                            // Latest Master change available on replica (including when glpi_logs is empty on both)
+                            self::$read_connection = $DBread;
                             return $DBread;
                         }
                         break;
@@ -530,6 +583,7 @@ class DBConnection extends CommonGLPI
                     case 2: // If synced (current user changes or profile in read only)
                         if (!isset($_SESSION['glpi_maxhistory'])) {
                             // No change yet
+                            self::$read_connection = $DBread;
                             return $DBread;
                         }
                         $replica  = $DBread->request($sql)->current();
@@ -538,13 +592,18 @@ class DBConnection extends CommonGLPI
                             && ($replica['maxid'] >= $_SESSION['glpi_maxhistory'])
                         ) {
                             // Latest current user change available on replica
+                            self::$read_connection = $DBread;
                             return $DBread;
                         }
                         break;
 
                     default: // Always
+                        self::$read_connection = $DBread;
                         return $DBread;
                 }
+
+                // Replica lagged behind main: close temporary connection before falling back.
+                $DBread->close();
             }
         }
         return $DB;
@@ -566,6 +625,7 @@ class DBConnection extends CommonGLPI
     {
         global $DB;
 
+        self::resetReadConnectionCache();
         $DB  = null;
         $res = false;
 
@@ -617,10 +677,19 @@ class DBConnection extends CommonGLPI
      **/
     public static function getReplicateDelay($choice = null)
     {
-
         include_once(GLPI_CONFIG_DIR . "/" . self::DBREPLICA_FILE);
-        return (int) (self::getHistoryMaxDate(new DB())
-                    - self::getHistoryMaxDate(new DBReplica($choice)));
+        $db_main = new DB();
+        $db_replica = new DBReplica($choice);
+        try {
+            if (!$db_replica->connected) {
+                // Sentinel > 1000000000 recognized as disconnected replica by StatusChecker and cronCheckDBreplicate.
+                return 1000000001;
+            }
+            return (int) (self::getHistoryMaxDate($db_main) - self::getHistoryMaxDate($db_replica));
+        } finally {
+            $db_main->close();
+            $db_replica->close();
+        }
     }
 
     /**
@@ -668,10 +737,12 @@ class DBConnection extends CommonGLPI
         } else {
             $data['source']['error'] = $db_main->error();
         }
+        $db_main->close();
 
         // Get replica status
         include_once(GLPI_CONFIG_DIR . "/" . self::DBREPLICA_FILE);
         $db_replica_config = new DBReplica();
+        $db_replica_config->close();
 
         $hosts = is_array($db_replica_config->dbhost) ? $db_replica_config->dbhost : [$db_replica_config->dbhost];
         foreach ($hosts as $num => $host) {
@@ -710,6 +781,7 @@ class DBConnection extends CommonGLPI
             } else {
                 $data['replica'][$num]['error'] = $db_replica->error();
             }
+            $db_replica->close();
         }
 
         return $data;
@@ -994,7 +1066,7 @@ class DBConnection extends CommonGLPI
             {
                 $this->dbhost     = $host;
                 $this->dbuser     = $user;
-                $this->dbpassword = $password;
+                $this->dbpassword = rawurlencode($password);
                 $this->dbdefault  = $dbname;
                 parent::__construct();
             }
