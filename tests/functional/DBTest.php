@@ -1014,6 +1014,75 @@ SQL,
         $DB->rollBack();
     }
 
+    public function testTransactionSavepointDdlAndOverlongLockIntegrity(): void
+    {
+        $db = new \DB();
+        try {
+            // 1. Overlong lock names (> 64 bytes with dbdefault prefix) must not crash with MySQL 3058,
+            //    and releaseLock() must return a strict bool.
+            $long_lock = 'cron_lock_' . str_repeat('a', 90);
+            $long_lock_b = 'cron_lock_' . str_repeat('a', 89) . 'b';
+            $formatted_a = $this->callPrivateMethod($db, 'formatLockName', $long_lock);
+            $formatted_b = $this->callPrivateMethod($db, 'formatLockName', $long_lock_b);
+            $this->assertSame(64, strlen($formatted_a));
+            $this->assertNotSame($formatted_a, $formatted_b);
+            $this->assertTrue($db->getLock($long_lock));
+            $released = $db->releaseLock($long_lock);
+            $this->assertIsBool($released);
+            $this->assertTrue($released);
+            $this->assertFalse($db->releaseLock($long_lock));
+
+            // 2. Comment-prefixed DDL and MySQL executable-comment DDL inside a transaction must be blocked,
+            //    including via prepare(), while CREATE/DROP TEMPORARY TABLE must be allowed.
+            $db->beginTransaction();
+            $tmp_table = 'glpi_tx_tmp_' . bin2hex(random_bytes(4));
+            $db->doQuery(sprintf('CREATE TEMPORARY TABLE `%s` (`id` INT UNSIGNED NOT NULL)', $tmp_table));
+            $db->doQuery(sprintf('DROP TEMPORARY TABLE `%s`', $tmp_table));
+
+            foreach ([
+                "/* leading block comment */\nDROP TABLE IF EXISTS `glpi_nonexistent_ddl_tx`",
+                "-- leading line comment\nALTER TABLE `glpi_configs` COMMENT = ''",
+                "/*!50000 TRUNCATE TABLE `glpi_nonexistent_ddl_tx` */",
+            ] as $commented_ddl) {
+                try {
+                    $db->doQuery($commented_ddl);
+                    $this->fail('Expected RuntimeException for comment-prefixed DDL inside transaction: ' . $commented_ddl);
+                } catch (\RuntimeException $e) {
+                    $this->assertStringContainsString('DDL statement executed inside a transaction', $e->getMessage());
+                }
+            }
+
+            try {
+                $db->prepare('/* via prepare */ TRUNCATE TABLE `glpi_nonexistent_ddl_tx`');
+                $this->fail('Expected RuntimeException for DDL via prepare() inside transaction');
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('DDL statement executed inside a transaction', $e->getMessage());
+            }
+
+            // 3. If a nested savepoint was implicitly destroyed on the server, rollBack() must still decrement
+            //    transaction_level so outer cleanup can recover cleanly instead of wedging transaction_level > 0.
+            $db->beginTransaction(); // savepoint_0 (level = 2)
+            $ref_dbh = new \ReflectionProperty(\DBmysql::class, 'dbh');
+            /** @var \mysqli $raw_dbh */
+            $raw_dbh = $ref_dbh->getValue($db);
+            $raw_dbh->commit(); // Implicitly destroys savepoint_0 on server
+            try {
+                $db->rollBack();
+                $this->fail('Expected QueryException when rolling back destroyed savepoint');
+            } catch (\Glpi\Exception\Database\QueryException $e) {
+                $this->assertStringContainsString('SAVEPOINT', $e->getMessage());
+            }
+            // Level must have decremented from 2 -> 1, so outer rollBack() brings it back to 0 cleanly.
+            $db->rollBack();
+            $this->assertFalse($this->callPrivateMethod($db, 'isInTransaction'));
+        } finally {
+            // 4. close() must reset connected = false and transaction_level = 0.
+            $db->close();
+            $this->assertFalse($db->connected);
+            $this->assertFalse($this->callPrivateMethod($db, 'isInTransaction'));
+        }
+    }
+
     public function testCommitSavepoints()
     {
         global $DB;
