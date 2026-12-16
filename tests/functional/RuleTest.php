@@ -1405,6 +1405,27 @@ class RuleTest extends DbTestCase
                 'Rule update must invalidate SingletonRuleList'
             );
 
+            // Legacy 2-argument SingletonRuleList::getInstance($type, $entity)->load = 0 reset must also clear ONADD/ONUPDATE buckets,
+            // and caller-injected $collection->RuleList instances must never be overwritten by getCollectionDatas().
+            \SingletonRuleList::getInstance(RuleTicket::class, $root_entity)->load = 0;
+            \SingletonRuleList::getInstance(RuleTicket::class, $root_entity)->list = [];
+            $before_legacy_reset = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $c_legacy = new RuleTicketCollection($root_entity);
+            $c_legacy->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $this->assertGreaterThan(
+                0,
+                $count_matching_queries($before_legacy_reset, ['glpi_rules']),
+                'Legacy 2-arg SingletonRuleList::getInstance()->load = 0 must invalidate condition-scoped buckets'
+            );
+
+            $injected_list = new \SingletonRuleList();
+            $injected_list->load = 7;
+            $injected_list->list = [];
+            $c_injected = new RuleTicketCollection($root_entity);
+            $c_injected->RuleList = $injected_list;
+            $c_injected->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $this->assertSame($injected_list, $c_injected->RuleList, 'Caller-injected RuleList must be preserved');
+
             // 3. When no rule uses _date_creation_calendars_id, Ticket::add() and Ticket::update() must execute
             //    0 glpi_calendars / glpi_calendarsegments queries.
             $before_ticket = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);

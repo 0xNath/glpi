@@ -71,6 +71,7 @@ class RuleCollection extends CommonDBTM
      */
     public bool $can_replay_rules                      = false;
     public ?SingletonRuleList $RuleList = null;
+    private ?SingletonRuleList $bound_singleton_rule_list = null;
     /**
      * Menu type
      *
@@ -288,11 +289,18 @@ class RuleCollection extends CommonDBTM
     {
         global $DB;
 
-        $this->RuleList = SingletonRuleList::getInstance(
-            static::getRuleClassName(),
-            (int) $this->entity,
-            (int) $condition
-        );
+        if ($this->RuleList === null || $this->RuleList === $this->bound_singleton_rule_list) {
+            $filter_context = method_exists($this, 'collectionFilter')
+                ? (string) Session::getActiveTab(static::class)
+                : '';
+            $this->RuleList = SingletonRuleList::getInstance(
+                static::getRuleClassName(),
+                (int) $this->entity,
+                (int) $condition,
+                $filter_context
+            );
+            $this->bound_singleton_rule_list = $this->RuleList;
+        }
         $need = 1 + ($retrieve_criteria ? 2 : 0) + ($retrieve_action ? 4 : 0);
 
         // check if load required

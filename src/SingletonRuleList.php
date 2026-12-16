@@ -43,26 +43,40 @@ class SingletonRuleList
     public int $load = 0;
 
     /**
-     * @var array<string, array<int, array<int, self>>>
+     * @var array<string, array<int, array<string, self>>>
      */
     private static array $instances = [];
 
     /**
-     * Get a unique instance of a SingletonRuleList for a type of RuleCollection, entity and condition bitmask.
+     * Get a unique instance of a SingletonRuleList for a type of RuleCollection, entity, condition bitmask,
+     * and optional collection filter context.
      *
-     * @param string $type      Type of the Rule listed
-     * @param int    $entity    Entity ID where the Rule is processed
-     * @param int    $condition Rule condition bitmask
+     * @param string $type           Type of the Rule listed
+     * @param int    $entity         Entity ID where the Rule is processed
+     * @param int    $condition      Rule condition bitmask
+     * @param string $filter_context Optional collectionFilter context (e.g. active session tab)
      *
      * @return SingletonRuleList
      **/
-    public static function &getInstance($type, $entity, int $condition = 0)
+    public static function &getInstance($type, $entity, int $condition = 0, string $filter_context = '')
     {
         $entity_key = (int) $entity;
-        if (!isset(self::$instances[$type][$entity_key][$condition])) {
-            self::$instances[$type][$entity_key][$condition] = new self();
+
+        // Legacy callers reset a type/entity cache via 2-arg `getInstance($type, $entity)->load = 0`.
+        // Clear any non-default condition/filter buckets so they never remain stale after a legacy reset.
+        if (func_num_args() < 3 && isset(self::$instances[$type][$entity_key])) {
+            foreach (array_keys(self::$instances[$type][$entity_key]) as $existing_key) {
+                if ($existing_key !== '0') {
+                    unset(self::$instances[$type][$entity_key][$existing_key]);
+                }
+            }
         }
-        return self::$instances[$type][$entity_key][$condition];
+
+        $bucket_key = $filter_context === '' ? (string) $condition : ($condition . ':' . $filter_context);
+        if (!isset(self::$instances[$type][$entity_key][$bucket_key])) {
+            self::$instances[$type][$entity_key][$bucket_key] = new self();
+        }
+        return self::$instances[$type][$entity_key][$bucket_key];
     }
 
     /**
