@@ -3093,4 +3093,94 @@ class CommonDBTMTest extends DbTestCase
             $prop->setValue(null, $original_plugins_forward);
         }
     }
+
+    public function testOrmSingleQueryHydrationBatchGetByIdsGetFromIterAndAssignableShortCircuit(): void
+    {
+        global $DB;
+
+        $this->login();
+        $root_entity = $this->getTestRootEntity(true);
+
+        $s1 = $this->createItem(\Supplier::class, ['name' => 'ORM Supplier 1', 'entities_id' => $root_entity]);
+        $s2 = $this->createItem(\Supplier::class, ['name' => 'ORM Supplier 2', 'entities_id' => $root_entity]);
+        $s3 = $this->createItem(\Supplier::class, ['name' => 'ORM Supplier 3', 'entities_id' => $root_entity]);
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        try {
+            // 1. getFromDBByCrit() must hydrate in 1 SQL query instead of 2.
+            $before_crit = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $loaded = new \Supplier();
+            $this->assertTrue($loaded->getFromDBByCrit(['name' => 'ORM Supplier 1']));
+            $this->assertSame($s1->getID(), $loaded->getID());
+            $crit_queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before_crit
+            );
+            $this->assertCount(1, $crit_queries, 'getFromDBByCrit() must hydrate in 1 SQL query');
+
+            // 2. getByIds() must execute 0 queries on empty input and 1 batch IN (...) query preserving order & distinct clones.
+            $before_empty = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $this->assertSame([], \Supplier::getByIds([]));
+            $this->assertCount(0, array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_empty));
+
+            $before_batch = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $batch = \Supplier::getByIds([$s3->getID(), 99999999, $s1->getID(), $s3->getID()]);
+            $batch_queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before_batch
+            );
+            $this->assertCount(1, $batch_queries, 'getByIds() must batch fetch in 1 SQL query');
+            $this->assertCount(3, $batch);
+            $this->assertSame([$s3->getID(), $s1->getID(), $s3->getID()], [$batch[0]->getID(), $batch[1]->getID(), $batch[2]->getID()]);
+            $this->assertNotSame($batch[0], $batch[2], 'Duplicate IDs in getByIds() must return distinct cloned instances');
+
+            // 3. getFromIter() on SELECT * must yield distinct instances with 0 extra N+1 getFromDB() queries.
+            $DB->listFields(\Supplier::getTable()); // warm field metadata first
+            $iter = $DB->request([
+                'FROM'  => \Supplier::getTable(),
+                'WHERE' => ['id' => [$s1->getID(), $s2->getID()]],
+                'ORDER' => 'id ASC',
+            ]);
+            $before_iter = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $iter_items = iterator_to_array(\Supplier::getFromIter($iter), false);
+            $iter_queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before_iter
+            );
+            $this->assertCount(2, $iter_items);
+            $this->assertNotSame($iter_items[0], $iter_items[1], 'getFromIter() must yield a distinct instance per row');
+            $this->assertSame([$s1->getID(), $s2->getID()], [$iter_items[0]->getID(), $iter_items[1]->getID()]);
+            $this->assertCount(0, $iter_queries, 'getFromIter() on SELECT * must not execute N+1 getFromDB() queries');
+
+            // 4. AssignableItem::updateGroupFields() must execute 0 glpi_groups_items queries when group inputs are absent.
+            $before_add = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $comp = new \Computer();
+            $comp_id = $comp->add(['name' => 'Assignable group short-circuit PC', 'entities_id' => $root_entity]);
+            $this->assertGreaterThan(0, $comp_id);
+            $this->assertSame([], $comp->fields['groups_id']);
+            $this->assertSame([], $comp->fields['groups_id_tech']);
+            $add_group_queries = array_filter(
+                array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_add),
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_groups_items')
+            );
+            // addToDB() runs post_getFromDB() once (1 query), while post_addItem() -> updateGroupFields() must add 0 extra queries (1 total instead of 3).
+            $this->assertCount(1, $add_group_queries, 'Computer::add() without group inputs must skip the 2 redundant updateGroupFields() queries');
+
+            $before_ugf = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $comp->input = ['id' => $comp_id, 'name' => 'Assignable group short-circuit PC v2'];
+            $comp->updateGroupFields();
+            $ugf_queries = array_filter(
+                array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_ugf),
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_groups_items')
+            );
+            $this->assertCount(0, $ugf_queries, 'updateGroupFields() must execute 0 glpi_groups_items queries when group inputs are untouched');
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
 }
