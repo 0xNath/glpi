@@ -51,29 +51,15 @@ final readonly class InitializeDbConnection implements EventSubscriberInterface
 
     public function onPostBoot(): void
     {
-        global $DB;
-
         Profiler::getInstance()->start('InitializeDbConnection::execute', Profiler::CATEGORY_BOOT);
 
         if (file_exists(GLPI_CONFIG_DIR . '/config_db.php')) {
             include_once(GLPI_CONFIG_DIR . '/config_db.php');
 
             if (\class_exists('DB', false)) {
+                // `must_unsanitize_db_data` is applied from the single `glpi_configs` read in
+                // `Config::loadLegacyConfiguration()` once the cache service is initialized.
                 DBConnection::establishDBConnection(false, false);
-
-                if ($DB->connected && $DB->tableExists('glpi_configs')) {
-                    // Indicates whether the existing DB data must be unsanitized on read operations,
-                    // depending on the `must_unsanitize_db_data` configuration.
-                    //
-                    // Fallback to true, as lack of config in DB means the DB has been initialized prior to this flag
-                    // introduction and, in this case, we cannot automatically know whether the DB contains sanitized data.
-                    $must_unsanitize_data = $DB->request([
-                        'FROM' => 'glpi_configs',
-                        'WHERE' => ['name' => 'must_unsanitize_db_data', 'context' => 'core'],
-                    ])->current()['value'] ?? true;
-
-                    $DB->setMustUnsanitizeData((bool) $must_unsanitize_data);
-                }
             }
         }
 

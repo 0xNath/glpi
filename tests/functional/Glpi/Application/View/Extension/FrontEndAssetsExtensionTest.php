@@ -376,4 +376,34 @@ class FrontEndAssetsExtensionTest extends GLPITestCase
             $prop->setValue(null, $original);
         }
     }
+
+    public function testCustomCssUsesCachedEntityConfigWithoutFullEntityFetch(): void
+    {
+        global $DB;
+
+        // Warm Entity::getUsedConfig() cache for root entity.
+        \Entity::getUsedConfig('enable_custom_css', 0);
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        $DB->clearSchemaCache();
+        $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+
+        try {
+            $ext = new FrontEndAssetsExtension();
+            $this->assertSame('', $ext->customCss());
+
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before
+            );
+            $this->assertCount(0, $queries, 'customCss() must not scan information_schema.tables or SELECT * FROM glpi_entities');
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
 }

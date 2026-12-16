@@ -1031,4 +1031,92 @@ class ConfigTest extends DbTestCase
         Config::deleteConfigurationValues('plugin:cachetest', ['foo']);
         $this->assertNull(Config::getConfigurationValue('plugin:cachetest', 'foo'));
     }
+
+    public function testLoadLegacyConfigurationAppliesMustUnsanitizeWithoutSchemaScan(): void
+    {
+        global $CFG_GLPI, $DB;
+
+        $original_db = $DB;
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = Session::DEBUG_MODE;
+
+        try {
+            // Verify InitializeDbConnection::onPostBoot() only establishes the DB connection without
+            // scanning information_schema.tables or querying glpi_configs.
+            $before_boot = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            (new \Glpi\Kernel\Listener\PostBootListener\InitializeDbConnection())->onPostBoot();
+            $boot_db = $DB;
+            $DB = $original_db;
+            if ($boot_db !== $original_db && $boot_db instanceof \DBmysql) {
+                $boot_db->close();
+            }
+            $init_queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before_boot
+            );
+            $this->assertCount(0, $init_queries, 'InitializeDbConnection must not query glpi_configs or information_schema.tables');
+
+            // Now verify Config::loadLegacyConfiguration() + CheckPluginsStates + BootPlugins
+            // execute 0 information_schema.tables scans, read glpi_configs in 1 SELECT, and apply must_unsanitize_db_data.
+            $DB->updateOrInsert(
+                'glpi_configs',
+                ['value' => 'A &#38; B &#38;#60;tag&#38;#62;'],
+                ['context' => 'core', 'name' => 'boot_unsanitize_probe']
+            );
+            $DB->updateOrInsert(
+                'glpi_configs',
+                ['value' => '1'],
+                ['context' => 'core', 'name' => 'must_unsanitize_db_data']
+            );
+
+            $DB->clearSchemaCache();
+            $DB->setMustUnsanitizeData(false);
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+
+            $this->assertTrue(Config::loadLegacyConfiguration());
+            (new \Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates())->onPostBoot();
+            (new \Glpi\Kernel\Listener\PostBootListener\BootPlugins())->onPostBoot();
+
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before
+            );
+            $schema_queries = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'information_schema.tables')
+            );
+            $config_selects = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'SELECT')
+                    && str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_configs')
+            );
+
+            $this->assertCount(0, $schema_queries, 'Boot listeners must not scan information_schema.tables');
+            $this->assertCount(1, $config_selects, 'Boot must read glpi_configs in a single SELECT');
+            $this->assertSame('A & B &#60;tag&#62;', $CFG_GLPI['boot_unsanitize_probe']);
+            $this->assertSame('A & B &#60;tag&#62;', Config::getConfigurationValue('core', 'boot_unsanitize_probe'));
+
+            // Calling loadLegacyConfiguration() again when must_unsanitize_data is already active must not double-decode.
+            $this->assertTrue(Config::loadLegacyConfiguration());
+            $this->assertSame('A & B &#60;tag&#62;', Config::getConfigurationValue('core', 'boot_unsanitize_probe'));
+
+            // When must_unsanitize_db_data is 0, raw values must be preserved.
+            $DB->updateOrInsert(
+                'glpi_configs',
+                ['value' => '0'],
+                ['context' => 'core', 'name' => 'must_unsanitize_db_data']
+            );
+            $this->assertTrue(Config::loadLegacyConfiguration());
+            $this->assertSame('A &#38; B &#38;#60;tag&#38;#62;', Config::getConfigurationValue('core', 'boot_unsanitize_probe'));
+        } finally {
+            $DB = $original_db;
+            $DB->setMustUnsanitizeData(false);
+            Session::loadLanguage('en_GB', true);
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
 }

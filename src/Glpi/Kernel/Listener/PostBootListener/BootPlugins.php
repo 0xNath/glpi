@@ -35,6 +35,8 @@
 namespace Glpi\Kernel\Listener\PostBootListener;
 
 use Glpi\Debug\Profiler;
+use Glpi\Exception\Database\QueryException;
+use Glpi\Exception\Database\StatementException;
 use Glpi\Kernel\KernelListenerTrait;
 use Glpi\Kernel\ListenersPriority;
 use Glpi\Kernel\PostBootEvent;
@@ -56,21 +58,24 @@ final readonly class BootPlugins implements EventSubscriberInterface
     {
         global $DB;
 
-        if (
-            !$this->isDatabaseUsable()
-            || !$DB->tableExists(Plugin::getTable())
-        ) {
+        if (!$this->isDatabaseUsable()) {
             return;
         }
 
         Profiler::getInstance()->start('BootPlugins::execute', Profiler::CATEGORY_BOOT);
 
-        $plugin = new Plugin();
+        try {
+            $plugin = new Plugin();
 
-        if (!$plugin->isPluginsExecutionSuspended()) {
-            $plugin->bootPlugins();
+            if (!$plugin->isPluginsExecutionSuspended()) {
+                $plugin->bootPlugins();
+            }
+        } catch (StatementException|QueryException $e) {
+            if ($DB->errno() !== 1146) {
+                throw $e;
+            }
+        } finally {
+            Profiler::getInstance()->stop('BootPlugins::execute');
         }
-
-        Profiler::getInstance()->stop('BootPlugins::execute');
     }
 }
