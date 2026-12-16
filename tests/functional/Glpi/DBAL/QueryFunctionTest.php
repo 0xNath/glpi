@@ -625,6 +625,21 @@ class QueryFunctionTest extends GLPITestCase
         );
     }
 
+    public static function invalidLiteralArgumentsProvider(): iterable
+    {
+        yield 'cast injection' => [static fn() => QueryFunction::cast('glpi_computers.serial', 'CHAR) FROM glpi_users --')];
+        yield 'convert injection' => [static fn() => QueryFunction::convert('glpi_computers.name', 'utf8mb4) OR 1=1 --')];
+        yield 'timestampdiff injection' => [static fn() => QueryFunction::timestampdiff('SECOND, 1, 1) --', 'a', 'b')];
+        yield 'dateAdd interval_unit injection' => [static fn() => QueryFunction::dateAdd('glpi_computers.date_mod', 1, 'DAY) --')];
+    }
+
+    #[DataProvider('invalidLiteralArgumentsProvider')]
+    public function testInvalidLiteralArgumentsRejected(callable $factory): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $factory();
+    }
+
     public static function substringProvider(): iterable
     {
         return [

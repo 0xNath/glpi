@@ -7142,8 +7142,9 @@ HTML;
 
     public static function getFriendlyNameSearchCriteria(string $filter): array
     {
-        $filter = strtolower($filter);
-        $filter_no_spaces = str_replace(" ", "", $filter);
+        $filter = mb_strtolower($filter);
+        $filter_no_spaces = str_replace(['\\', '%', '_'], ['\\\\', '\%', '\_'], str_replace(" ", "", $filter));
+        $filter = str_replace(['\\', '%', '_'], ['\\\\', '\%', '\_'], $filter);
 
         return [
             'OR' => [

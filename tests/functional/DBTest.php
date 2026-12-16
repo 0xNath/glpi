@@ -184,6 +184,51 @@ class DBTest extends GLPITestCase
         $this->assertSame($quoted, \DBmysql::quoteName($raw));
     }
 
+    public function testQuoteNamePipeAndDottedQuotedIdentifiersAndUpsertSafety(): void
+    {
+        $db = new \DB();
+
+        // 1. Literal pipe `|` around `as` must not be misparsed as an SQL AS alias.
+        $this->assertSame('`a|as|b`', \DBmysql::quoteName('a|as|b'));
+        // Already-quoted identifier containing a dot must not be split into invalid `` `foo`.`bar` ``.
+        $this->assertSame('`foo.bar`', \DBmysql::quoteName('`foo.bar`'));
+        $this->assertSame('`my.table`.`my.field`', \DBmysql::quoteName('`my.table`.`my.field`'));
+
+        // 2. buildUpdateOrInsert() must isolate $where inside 'WHERE' (preventing clause collision on columns like 'ORDER' or 'LIMIT')
+        //    and handle non-equality $where criteria / empty $params safely.
+        $table = 'glpi_test_upsert_' . bin2hex(random_bytes(4));
+        $db->log_deprecation_warnings = false;
+        $db->doQuery(sprintf(
+            'CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `LIMIT` INT NOT NULL, `val` VARCHAR(64) NOT NULL) ENGINE=InnoDB',
+            $table
+        ));
+        try {
+            $ins = $db->buildUpdateOrInsert($table, ['val' => 'first'], ['LIMIT' => 5]);
+            $this->assertSame(sprintf('INSERT INTO `%s` (`LIMIT`, `val`) VALUES (?, ?)', $table), $ins->getQuery());
+            $this->assertSame([5, 'first'], $ins->getParams());
+            $this->assertTrue($db->updateOrInsert($table, ['val' => 'first'], ['LIMIT' => 5]));
+
+            // Existing row update with non-equality $where operator must not try to SET the operator array as a column value.
+            $upd = $db->buildUpdateOrInsert($table, ['val' => 'second'], ['LIMIT' => ['>=', 5]]);
+            $this->assertSame(sprintf('UPDATE `%s` SET `val` = ? WHERE `LIMIT` >= ?', $table), $upd->getQuery());
+            $this->assertSame(['second', 5], $upd->getParams());
+            $this->assertTrue($db->updateOrInsert($table, ['val' => 'second'], ['LIMIT' => ['>=', 5]]));
+
+            // Empty $params on existing row must not crash with 'Cannot run an UPDATE query without parameters!'.
+            $this->assertTrue($db->updateOrInsert($table, [], ['LIMIT' => 5]));
+        } finally {
+            $db->doQuery(sprintf('DROP TABLE IF EXISTS `%s`', $table));
+        }
+
+        // 3. getFriendlyNameSearchCriteria() must lowercase multibyte UTF-8 and escape LIKE wildcards `%` and `_`.
+        $comp_crit = \Computer::getFriendlyNameSearchCriteria('ÉLÉ_100%');
+        $raw_val = reset($comp_crit['RAW']);
+        $this->assertSame(['LIKE', '%élé\_100\%%'], $raw_val);
+
+        $user_crit = \User::getFriendlyNameSearchCriteria('ÉLÉ_100%');
+        $this->assertSame(['%élé\_100\%%'], $user_crit['OR'][0]->getParams());
+    }
+
     public static function dataValue()
     {
         return [

@@ -36,6 +36,7 @@ namespace Glpi\DBAL;
 
 use DBmysql;
 use DBmysqlIterator;
+use InvalidArgumentException;
 
 use function Safe\preg_match;
 use function Safe\preg_replace;
@@ -71,6 +72,40 @@ use function Safe\preg_replace;
  **/
 class QueryFunction
 {
+    private const ALLOWED_DATE_INTERVAL_UNITS = [
+        'MICROSECOND',
+        'SECOND',
+        'MINUTE',
+        'HOUR',
+        'DAY',
+        'WEEK',
+        'MONTH',
+        'QUARTER',
+        'YEAR',
+        'SECOND_MICROSECOND',
+        'MINUTE_MICROSECOND',
+        'MINUTE_SECOND',
+        'HOUR_MICROSECOND',
+        'HOUR_SECOND',
+        'HOUR_MINUTE',
+        'DAY_MICROSECOND',
+        'DAY_SECOND',
+        'DAY_MINUTE',
+        'DAY_HOUR',
+        'YEAR_MONTH',
+    ];
+
+    private const ALLOWED_TIMESTAMPDIFF_UNITS = [
+        'MICROSECOND',
+        'SECOND',
+        'MINUTE',
+        'HOUR',
+        'DAY',
+        'WEEK',
+        'MONTH',
+        'QUARTER',
+        'YEAR',
+    ];
     /**
      * Render a single function argument to its SQL fragment, collecting the values it binds.
      *
@@ -171,7 +206,12 @@ class QueryFunction
             $interval_sql = is_string($interval) ? $DB::quoteValue($interval) : (string) $interval;
         }
 
-        $exp = sprintf('%s(%s, INTERVAL %s %s)', $func_name, $date_sql, $interval_sql, strtoupper($interval_unit));
+        $normalized_unit = strtoupper(trim($interval_unit));
+        if (!in_array($normalized_unit, self::ALLOWED_DATE_INTERVAL_UNITS, true)) {
+            throw new InvalidArgumentException(sprintf('Unsupported SQL date interval unit "%s".', $interval_unit));
+        }
+
+        $exp = sprintf('%s(%s, INTERVAL %s %s)', $func_name, $date_sql, $interval_sql, $normalized_unit);
         return new QueryExpression($exp, $alias, $params);
     }
 
@@ -198,6 +238,9 @@ class QueryFunction
             default => $name,
         };
         $func_name = strtoupper($func_name);
+        if (preg_match('/^[A-Z][A-Z0-9_]*$/', $func_name) !== 1) {
+            throw new InvalidArgumentException(sprintf('Invalid SQL function name "%s".', $name));
+        }
         return self::getExpression($func_name, $params, $args[1] ?? null);
     }
 
@@ -321,9 +364,33 @@ class QueryFunction
      */
     public static function cast(QueryElementInterface|string $expression, string $type, ?string $alias = null): QueryExpression
     {
+        $normalized_type = trim($type);
+        $allowed_cast_pattern = '/^(?:'
+            . 'BINARY(?:\(\d+\))?'
+            . '|CHAR(?:\(\d+\))?(?:\s+CHARACTER\s+SET\s+[a-zA-Z0-9_]+)?'
+            . '|NCHAR(?:\(\d+\))?'
+            . '|DATE'
+            . '|DATETIME(?:\(\d+\))?'
+            . '|TIME(?:\(\d+\))?'
+            . '|DECIMAL(?:\(\d+(?:\s*,\s*\d+)?\))?'
+            . '|DEC(?:\(\d+(?:\s*,\s*\d+)?\))?'
+            . '|DOUBLE(?:\s+PRECISION)?'
+            . '|FLOAT(?:\(\d+\))?'
+            . '|REAL'
+            . '|INT(?:EGER)?'
+            . '|JSON'
+            . '|SIGNED(?:\s+INT(?:EGER)?)?'
+            . '|UNSIGNED(?:\s+INT(?:EGER)?)?'
+            . '|YEAR'
+            . '|INET6'
+            . ')$/i';
+        if (preg_match($allowed_cast_pattern, $normalized_type) !== 1) {
+            throw new InvalidArgumentException(sprintf('Unsupported SQL CAST target type "%s".', $type));
+        }
+
         $params = [];
         $expression_sql = self::renderArg($expression, $params);
-        return new QueryExpression('CAST(' . $expression_sql . ' AS ' . $type . ')', $alias, $params);
+        return new QueryExpression('CAST(' . $expression_sql . ' AS ' . $normalized_type . ')', $alias, $params);
     }
 
     /**
@@ -335,9 +402,14 @@ class QueryFunction
      */
     public static function convert(QueryElementInterface|string $expression, string $transcoding, ?string $alias = null): QueryExpression
     {
+        $normalized_transcoding = trim($transcoding);
+        if (preg_match('/^[a-zA-Z0-9_]+$/', $normalized_transcoding) !== 1) {
+            throw new InvalidArgumentException(sprintf('Invalid SQL CONVERT transcoding "%s".', $transcoding));
+        }
+
         $params = [];
         $expression_sql = self::renderArg($expression, $params);
-        return new QueryExpression('CONVERT(' . $expression_sql . ' USING ' . $transcoding . ')', $alias, $params);
+        return new QueryExpression('CONVERT(' . $expression_sql . ' USING ' . $normalized_transcoding . ')', $alias, $params);
     }
 
     /**
@@ -467,7 +539,12 @@ class QueryFunction
      */
     public static function timestampdiff(string $unit, QueryElementInterface|string $expression1, QueryElementInterface|string $expression2, ?string $alias = null): QueryExpression
     {
-        return self::getExpression('TIMESTAMPDIFF', [new QueryExpression($unit), $expression1, $expression2], $alias);
+        $normalized_unit = strtoupper(trim($unit));
+        if (!in_array($normalized_unit, self::ALLOWED_TIMESTAMPDIFF_UNITS, true)) {
+            throw new InvalidArgumentException(sprintf('Unsupported SQL TIMESTAMPDIFF unit "%s".', $unit));
+        }
+
+        return self::getExpression('TIMESTAMPDIFF', [new QueryExpression($normalized_unit), $expression1, $expression2], $alias);
     }
 
     /**
