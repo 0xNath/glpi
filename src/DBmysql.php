@@ -54,7 +54,6 @@ use function Safe\fopen;
 use function Safe\fread;
 use function Safe\ini_get;
 use function Safe\preg_match;
-use function Safe\preg_match_all;
 use function Safe\preg_replace;
 use function Safe\preg_split;
 
@@ -1254,29 +1253,27 @@ class DBmysql
             return $name->getValue();
         }
 
+        // do not quote wildcard (*)
+        if ($name === '*') {
+            return $name;
+        }
+
+        // do not quote or split a single already-quoted identifier (including `` `foo.bar` `` or `` `has as inside` ``)
+        if (preg_match('/^`(?:[^`]|``)+`$/', $name) === 1) {
+            return $name;
+        }
+
+        // preserve dotted sequence of already-quoted chunks (e.g. `` `my.table`.`has as inside` `` or `` `table`.* ``)
+        if (preg_match('/^(?:`(?:[^`]|``)+`|\*)(?:\.(?:`(?:[^`]|``)+`|\*))+$/', $name) === 1) {
+            return $name;
+        }
+
         // handle aliases (separator must be whitespace or backtick, never literal `|`)
         $name_matches = [];
         if (preg_match('/^(?<name>.+[\s`])AS(?<alias>[\s`].+)$/i', $name, $name_matches) === 1) {
             $name = rtrim($name_matches['name']);
             $alias = ltrim($name_matches['alias']);
             return self::quoteName($name) . ' AS ' . self::quoteName($alias);
-        }
-
-        // do not quote wildcard (*)
-        if ($name === '*') {
-            return $name;
-        }
-
-        // do not quote or split a single already-quoted identifier (including `` `foo.bar` ``)
-        if (preg_match('/^`(?:[^`]|``)+`$/', $name) === 1) {
-            return $name;
-        }
-
-        // handle dotted sequence of already-quoted chunks (e.g. `` `my.table`.`my.field` `` or `` `table`.* ``)
-        if (preg_match('/^(?:`(?:[^`]|``)+`|\*)(?:\.(?:`(?:[^`]|``)+`|\*))+$/', $name) === 1) {
-            $segments = [];
-            preg_match_all('/`(?:[^`]|``)+`|\*/', $name, $segments);
-            return implode('.', array_map([self::class, 'quoteName'], $segments[0]));
         }
 
         // handle names with multiple unquoted chunks (e.g. db.table.field or table.field)
@@ -1546,13 +1543,18 @@ class DBmysql
         ]);
 
         $where_defaults = [];
+        $first_where_column = null;
         foreach ($where as $key => $val) {
             if (
                 is_string($key)
                 && !in_array($key, ['OR', 'AND', 'NOT', 'FKEY', 'ON', 'RAW'], true)
-                && !is_array($val)
             ) {
-                $where_defaults[$key] = $val;
+                $first_where_column ??= $key;
+                if (!is_array($val)) {
+                    $where_defaults[$key] = $val;
+                } elseif (count($val) === 2 && ($val[0] ?? null) === '=' && !is_array($val[1] ?? null)) {
+                    $where_defaults[$key] = $val[1];
+                }
             }
         }
         $insert_data = array_merge($where_defaults, $params);
@@ -1561,6 +1563,12 @@ class DBmysql
             return $this->buildInsert($table, $insert_data);
         } elseif ($req->count() == 1 || !$onlyone) {
             $update_data = $params !== [] ? $params : $insert_data;
+            if ($update_data === []) {
+                $noop_col = $first_where_column ?? array_key_first($this->listFields($table));
+                if (is_string($noop_col) && $noop_col !== '') {
+                    $update_data = [$noop_col => new \Glpi\DBAL\QueryIdentifier($noop_col)];
+                }
+            }
             return $this->buildUpdate($table, $update_data, $where);
         } else {
             throw new RuntimeException('Update would change too many rows!');

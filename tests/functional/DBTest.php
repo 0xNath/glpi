@@ -190,9 +190,11 @@ class DBTest extends GLPITestCase
 
         // 1. Literal pipe `|` around `as` must not be misparsed as an SQL AS alias.
         $this->assertSame('`a|as|b`', \DBmysql::quoteName('a|as|b'));
-        // Already-quoted identifier containing a dot must not be split into invalid `` `foo`.`bar` ``.
+        // Already-quoted identifier containing a dot or ` as ` must not be split.
         $this->assertSame('`foo.bar`', \DBmysql::quoteName('`foo.bar`'));
         $this->assertSame('`my.table`.`my.field`', \DBmysql::quoteName('`my.table`.`my.field`'));
+        $this->assertSame('`has as inside`', \DBmysql::quoteName('`has as inside`'));
+        $this->assertSame('`my.table`.`has as inside`', \DBmysql::quoteName('`my.table`.`has as inside`'));
 
         // 2. buildUpdateOrInsert() must isolate $where inside 'WHERE' (preventing clause collision on columns like 'ORDER' or 'LIMIT')
         //    and handle non-equality $where criteria / empty $params safely.
@@ -214,8 +216,15 @@ class DBTest extends GLPITestCase
             $this->assertSame(['second', 5], $upd->getParams());
             $this->assertTrue($db->updateOrInsert($table, ['val' => 'second'], ['LIMIT' => ['>=', 5]]));
 
-            // Empty $params on existing row must not crash with 'Cannot run an UPDATE query without parameters!'.
+            // Empty $params on existing row must not crash with 'Cannot run an UPDATE query without parameters!',
+            // even when $where uses an operator tuple like ['>=', 5] or ['=', 5].
             $this->assertTrue($db->updateOrInsert($table, [], ['LIMIT' => 5]));
+            $this->assertTrue($db->updateOrInsert($table, [], ['LIMIT' => ['>=', 5]]));
+
+            // Explicit ['=', scalar] in $where must also populate default column on INSERT.
+            $ins_eq = $db->buildUpdateOrInsert($table, ['val' => 'third'], ['LIMIT' => ['=', 9]]);
+            $this->assertSame(sprintf('INSERT INTO `%s` (`LIMIT`, `val`) VALUES (?, ?)', $table), $ins_eq->getQuery());
+            $this->assertSame([9, 'third'], $ins_eq->getParams());
         } finally {
             $db->doQuery(sprintf('DROP TABLE IF EXISTS `%s`', $table));
         }

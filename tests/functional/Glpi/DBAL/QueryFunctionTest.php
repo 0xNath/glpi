@@ -631,6 +631,7 @@ class QueryFunctionTest extends GLPITestCase
         yield 'convert injection' => [static fn() => QueryFunction::convert('glpi_computers.name', 'utf8mb4) OR 1=1 --')];
         yield 'timestampdiff injection' => [static fn() => QueryFunction::timestampdiff('SECOND, 1, 1) --', 'a', 'b')];
         yield 'dateAdd interval_unit injection' => [static fn() => QueryFunction::dateAdd('glpi_computers.date_mod', 1, 'DAY) --')];
+        yield '__callStatic function name injection' => [static fn() => QueryFunction::{'SLEEP(5)--'}('glpi_computers.id')];
     }
 
     #[DataProvider('invalidLiteralArgumentsProvider')]
