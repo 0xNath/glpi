@@ -607,6 +607,55 @@ class DBTest extends GLPITestCase
         $this->assertCount(1, $tables);
     }
 
+    public function testConnectionHandshakeSqlModeCollationAndIdempotentTimezone(): void
+    {
+        $db = new class extends \DB {
+            public $use_timezones = true;
+            public $use_utf8mb4 = true;
+        };
+
+        try {
+            $read_status = static function (\DBmysql $conn, string $var): int {
+                $res = $conn->doQuery(sprintf("SHOW SESSION STATUS LIKE '%s'", $var));
+                return (int) ($res->fetch_assoc()['Value'] ?? 0);
+            };
+
+            // Calling setTimezone() again with the already-active timezone (as SetDbSessionVars does at boot)
+            // must be idempotent and total connection init SET round-trips must be <= 2 instead of 5.
+            $db->setTimezone(date_default_timezone_get());
+            $this->assertLessThanOrEqual(
+                2,
+                $read_status($db, 'Com_set_option'),
+                'Connection init + redundant setTimezone() must execute at most 2 SET round-trips'
+            );
+
+            $vars = $db->doQuery('SELECT @@session.collation_connection AS coll, @@session.sql_mode AS mode, @@session.time_zone AS tz')->fetch_assoc();
+            $this->assertSame('utf8mb4_unicode_ci', $vars['coll']);
+            $this->assertStringNotContainsString('ONLY_FULL_GROUP_BY', $vars['mode']);
+            $this->assertSame(date_default_timezone_get(), $vars['tz']);
+
+            // Changing to a different valid timezone must issue 1 SET and update session time_zone;
+            // an invalid timezone must not desynchronize PHP timezone from MySQL session time_zone.
+            $prev_php_tz = date_default_timezone_get();
+            try {
+                $before_set = $read_status($db, 'Com_set_option');
+                $db->setTimezone('Europe/Paris');
+                $this->assertSame($before_set + 1, $read_status($db, 'Com_set_option'));
+                $db->setTimezone('Europe/Paris');
+                $this->assertSame($before_set + 1, $read_status($db, 'Com_set_option'));
+
+                $db->setTimezone('UTC');
+                $this->assertSame('UTC', date_default_timezone_get());
+                $db->setTimezone('Invalid/NonExistent_Zone');
+                $this->assertSame('UTC', date_default_timezone_get(), 'Failed MySQL SET time_zone must not mutate PHP default timezone');
+            } finally {
+                date_default_timezone_set($prev_php_tz);
+            }
+        } finally {
+            $db->close();
+        }
+    }
+
     public function testSchemaChecksOnNonCompliantTables(): void
     {
         $db = new \DB();
