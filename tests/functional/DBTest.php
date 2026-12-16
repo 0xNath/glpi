@@ -115,6 +115,15 @@ class DBTest extends GLPITestCase
                     $db_nocache->close();
                 }
 
+                // Different dbhost must not collide with another host's schema cache key.
+                $db_other_host = clone $db2;
+                $db_other_host->dbhost = 'db-other.internal';
+                $this->assertNotSame(
+                    $this->callPrivateMethod($db2, 'getSchemaGenerationCacheKey'),
+                    $this->callPrivateMethod($db_other_host, 'getSchemaGenerationCacheKey'),
+                    'Persistent schema cache keys must be isolated by dbhost'
+                );
+
                 // clearSchemaCache() must invalidate persistent cache for subsequent connections.
                 $db1->clearSchemaCache();
                 $db3 = $make_counting_db();

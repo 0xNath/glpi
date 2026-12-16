@@ -263,6 +263,11 @@ class DBmysql
      */
     private bool $persistent_table_cache_loaded = false;
 
+    /**
+     * Memoized persistent schema cache generation token for this connection instance.
+     */
+    private ?string $cached_schema_generation = null;
+
     private int $transaction_level = 0;
 
     /**
@@ -306,6 +311,11 @@ class DBmysql
     public function connect($choice = null)
     {
         $this->connected = false;
+        $this->table_cache = [];
+        $this->all_glpi_tables_cached = false;
+        $this->field_cache = [];
+        $this->persistent_table_cache_loaded = false;
+        $this->cached_schema_generation = null;
 
         // Do not trigger errors nor throw exceptions at PHP level
         // as we already extract error and log while fetching result.
@@ -1014,6 +1024,7 @@ class DBmysql
      */
     public function close()
     {
+        $this->cached_schema_generation = null;
         if ($this->connected && isset($this->dbh)) {
             return $this->dbh->close();
         }
@@ -1979,9 +1990,12 @@ class DBmysql
         $this->all_glpi_tables_cached = false;
         $this->field_cache = [];
         $this->persistent_table_cache_loaded = false;
+        $this->cached_schema_generation = null;
 
         if (($cache = $this->getPersistentSchemaCache()) !== null) {
-            $cache->set($this->getSchemaGenerationCacheKey(), bin2hex(random_bytes(8)));
+            $gen = bin2hex(random_bytes(8));
+            $cache->set($this->getSchemaGenerationCacheKey(), $gen);
+            $this->cached_schema_generation = $gen;
         }
     }
 
@@ -1993,6 +2007,7 @@ class DBmysql
             $this->all_glpi_tables_cached = false;
             $this->field_cache = [];
             $this->persistent_table_cache_loaded = false;
+            $this->cached_schema_generation = null;
         }
     }
 
@@ -2007,13 +2022,26 @@ class DBmysql
         return $GLPI_CACHE;
     }
 
+    private function getPersistentSchemaScopeHash(): string
+    {
+        $host_scope = is_array($this->dbhost)
+            ? implode(',', array_map('strval', $this->dbhost))
+            : (string) $this->dbhost;
+
+        return md5($host_scope . '|' . $this->dbdefault . '|' . GLPI_SCHEMA_VERSION);
+    }
+
     private function getSchemaGenerationCacheKey(): string
     {
-        return 'db_schema_gen_' . md5($this->dbdefault . '|' . GLPI_SCHEMA_VERSION);
+        return 'db_schema_gen_' . $this->getPersistentSchemaScopeHash();
     }
 
     private function getSchemaCacheGeneration(CacheInterface $cache): string
     {
+        if ($this->cached_schema_generation !== null) {
+            return $this->cached_schema_generation;
+        }
+
         $gen_key = $this->getSchemaGenerationCacheKey();
         $gen = $cache->get($gen_key);
         if (!is_string($gen) || $gen === '') {
@@ -2021,18 +2049,19 @@ class DBmysql
             $cache->set($gen_key, $gen);
         }
 
+        $this->cached_schema_generation = $gen;
         return $gen;
     }
 
     private function getPersistentTablesCacheKey(CacheInterface $cache): string
     {
-        $scope = md5($this->dbdefault . '|' . GLPI_SCHEMA_VERSION);
+        $scope = $this->getPersistentSchemaScopeHash();
         return 'db_tables_' . $scope . '_' . $this->getSchemaCacheGeneration($cache);
     }
 
     private function getPersistentFieldsCacheKey(string $table, CacheInterface $cache): string
     {
-        $scope = md5($this->dbdefault . '|' . GLPI_SCHEMA_VERSION);
+        $scope = $this->getPersistentSchemaScopeHash();
         return 'db_fields_' . $scope . '_' . $this->getSchemaCacheGeneration($cache) . '_' . md5($table);
     }
 
@@ -2555,13 +2584,12 @@ class DBmysql
             return $values;
         }
 
-        $decoder = null;
         foreach ($values as $key => $value) {
             if (!is_string($value)) {
                 continue;
             }
 
-            $decoder ??= new SanitizedStringsDecoder();
+            $decoder = new SanitizedStringsDecoder();
 
             if ($key === 'completename') {
                 $value = $decoder->decodeHtmlSpecialCharsInCompletename($value);
