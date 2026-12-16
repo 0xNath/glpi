@@ -41,6 +41,8 @@ use Glpi\Config\ConfigContainer;
 use Glpi\Config\ProxyExclusion;
 use Glpi\Config\ProxyExclusions;
 use Glpi\Dashboard\Grid;
+use Glpi\Exception\Database\QueryException;
+use Glpi\Exception\Database\StatementException;
 use Glpi\Helpdesk\HelpdeskTranslation;
 use Glpi\Kernel\Kernel;
 use Glpi\Locale\LanguageRegistry;
@@ -51,6 +53,7 @@ use Glpi\System\Diagnostic\SourceCodeIntegrityChecker;
 use Glpi\System\RequirementsManager;
 use Glpi\Toolbox\ArrayNormalizer;
 use Glpi\Toolbox\Filesystem;
+use Glpi\Toolbox\SanitizedStringsDecoder;
 use Glpi\UI\ThemeManager;
 use Safe\Exceptions\OpcacheException;
 
@@ -1445,28 +1448,59 @@ class Config extends CommonDBTM
         $CFG_GLPI['root_doc'] = $root_doc;
         $CFG_GLPI['typedoc_icon_dir'] = $root_doc . '/pics/icones';
 
-        if (
-            !DBConnection::isDbAvailable()
-            || !$DB->tableExists('glpi_configs')
-        ) {
+        if (!DBConnection::isDbAvailable()) {
             return false;
         }
 
-        $iterator = $DB->request(['FROM' => 'glpi_configs']);
+        // Read raw rows first so repeated calls never double-decode HTML entities,
+        // and catch errno 1146 (ER_NO_SUCH_TABLE) on pre-install databases without scanning information_schema.
+        $DB->setMustUnsanitizeData(false);
+        try {
+            $iterator = $DB->request(['FROM' => 'glpi_configs']);
+        } catch (StatementException|QueryException $e) {
+            if ($DB->errno() === 1146) {
+                return false;
+            }
+            throw $e;
+        }
 
         if ($iterator->count() === 0) {
+            $DB->setMustUnsanitizeData(true);
             return false;
         }
 
+        $rows = iterator_to_array($iterator, false);
+
+        // Fallback to true when the flag is absent (DB initialized prior to `must_unsanitize_db_data`).
+        $must_unsanitize_data = true;
+        foreach ($rows as $row) {
+            if ($row['context'] === 'core' && $row['name'] === 'must_unsanitize_db_data') {
+                $must_unsanitize_data = (bool) $row['value'];
+                break;
+            }
+        }
+        $DB->setMustUnsanitizeData($must_unsanitize_data);
+
+        $decoder = $must_unsanitize_data ? new SanitizedStringsDecoder() : null;
         $values = [];
         $allowed_context = ['core', 'inventory'];
         self::$values_cache = [];
-        foreach ($iterator as $row) {
-            self::$values_cache[$row['context']][$row['name']] = $row['value'];
-            if (!in_array($row['context'], $allowed_context)) {
+        foreach ($rows as $row) {
+            $context = $decoder !== null && is_string($row['context'])
+                ? $decoder->decodeHtmlSpecialChars($row['context'])
+                : $row['context'];
+            $name = $decoder !== null && is_string($row['name'])
+                ? $decoder->decodeHtmlSpecialChars($row['name'])
+                : $row['name'];
+            $value = $decoder !== null && is_string($row['value'])
+                ? $decoder->decodeHtmlSpecialChars($row['value'])
+                : $row['value'];
+
+            self::$values_cache[$context][$name] = $value;
+            if (!in_array($context, $allowed_context)) {
                 continue;
             }
-            $values[$row['name']] = $row['value'];
+            $values[$name] = $value;
         }
         self::$all_contexts_cached = true;
 

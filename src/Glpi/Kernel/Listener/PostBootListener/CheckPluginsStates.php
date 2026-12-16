@@ -38,6 +38,8 @@ use Config;
 use DBConnection;
 use Glpi\Application\Environment;
 use Glpi\Debug\Profiler;
+use Glpi\Exception\Database\QueryException;
+use Glpi\Exception\Database\StatementException;
 use Glpi\Kernel\ListenersPriority;
 use Glpi\Kernel\PostBootEvent;
 use Plugin;
@@ -58,22 +60,27 @@ final readonly class CheckPluginsStates implements EventSubscriberInterface
         if (
             !DBConnection::isDbAvailable()
             || !Config::isLegacyConfigurationLoaded()
-            || !$DB->tableExists(Plugin::getTable())
         ) {
             return;
         }
 
         Profiler::getInstance()->start('CheckPluginsStates::execute', Profiler::CATEGORY_BOOT);
 
-        // Must be done before checking the plugins states, as the state check is responsible for loading
-        // the plugin `setup.php` file, which declares the plugin hooks (`plugin_tester_boot()`, ...).
-        if (Environment::get()->shouldSetupTesterPlugin()) {
-            $this->setupTesterPlugin();
+        try {
+            // Must be done before checking the plugins states, as the state check is responsible for loading
+            // the plugin `setup.php` file, which declares the plugin hooks (`plugin_tester_boot()`, ...).
+            if (Environment::get()->shouldSetupTesterPlugin()) {
+                $this->setupTesterPlugin();
+            }
+
+            (new Plugin())->checkStates();
+        } catch (StatementException|QueryException $e) {
+            if ($DB->errno() !== 1146) {
+                throw $e;
+            }
+        } finally {
+            Profiler::getInstance()->stop('CheckPluginsStates::execute');
         }
-
-        (new Plugin())->checkStates();
-
-        Profiler::getInstance()->stop('CheckPluginsStates::execute');
     }
 
     private function setupTesterPlugin(): void
