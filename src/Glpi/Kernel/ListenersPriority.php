@@ -36,6 +36,7 @@ namespace Glpi\Kernel;
 
 use Glpi\Kernel\Listener\ControllerListener\CheckCsrfListener;
 use Glpi\Kernel\Listener\ControllerListener\FirewallStrategyListener;
+use Glpi\Kernel\Listener\ControllerListener\ReadOnlySessionListener;
 use Glpi\Kernel\Listener\PostBootListener\BootPlugins;
 use Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates;
 use Glpi\Kernel\Listener\PostBootListener\CustomObjectsAutoloaderRegistration;
@@ -150,6 +151,9 @@ final class ListenersPriority
 
         // Validates the CSRF token of requests that are supposed to have a body.
         CheckCsrfListener::class        => 0,
+
+        // Releases the PHP session lock for read-only controllers after security checks.
+        ReadOnlySessionListener::class  => -10,
     ];
 
     private function __construct() {}

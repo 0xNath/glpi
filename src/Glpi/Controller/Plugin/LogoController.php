@@ -36,6 +36,7 @@ namespace Glpi\Controller\Plugin;
 
 use Document;
 use Glpi\Controller\AbstractController;
+use Glpi\Http\Attribute\ReadOnlySession;
 use Glpi\Http\Firewall;
 use Glpi\Security\Attribute\SecurityStrategy;
 use Plugin;
@@ -53,6 +54,7 @@ final class LogoController extends AbstractController
     private const EMPTY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEUAAACnej3aAAAAAXRSTlMAQObYZgAAAApJREFUCNdjYAAAAAIAAeIhvDMAAAAASUVORK5CYII=';
 
     #[SecurityStrategy(Firewall::STRATEGY_ADMIN_ACCESS)]
+    #[ReadOnlySession]
     #[Route(
         "/Plugin/{plugin_key}/Logo",
         name: "glpi_plugin_logo",

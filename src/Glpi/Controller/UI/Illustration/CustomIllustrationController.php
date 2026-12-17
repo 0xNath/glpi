@@ -36,6 +36,7 @@ namespace Glpi\Controller\UI\Illustration;
 
 use Glpi\Controller\AbstractController;
 use Glpi\Exception\Http\BadRequestHttpException;
+use Glpi\Http\Attribute\ReadOnlySession;
 use Glpi\Http\Firewall;
 use Glpi\Security\Attribute\SecurityStrategy;
 use Glpi\UI\IllustrationManager;
@@ -53,6 +54,7 @@ final class CustomIllustrationController extends AbstractController
     ) {}
 
     #[SecurityStrategy(Firewall::STRATEGY_AUTHENTICATED)]
+    #[ReadOnlySession]
     #[Route(
         "/UI/Illustration/CustomIllustration/{id}",
         name: "glpi_ui_illustration_custom_illustration",

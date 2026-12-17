@@ -38,6 +38,7 @@ use Glpi\Controller\AbstractController;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Form\AccessControl\ControlType\AllowListDropdown;
 use Glpi\Form\Form;
+use Glpi\Http\Attribute\ReadOnlySession;
 use Group;
 use Profile;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -53,6 +54,7 @@ final class CountUsersController extends AbstractController
         name: "form_allow_list_dropdown_count_users",
         methods: "GET"
     )]
+    #[ReadOnlySession]
     public function __invoke(Request $request): Response
     {
         if (!Form::canView()) {

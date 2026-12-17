@@ -42,6 +42,7 @@ use Glpi\Form\FormTranslation;
 use Glpi\Form\Question;
 use Glpi\Form\QuestionType\AbstractQuestionTypeSelectable;
 use Glpi\Form\QuestionType\QuestionTypeDropdown;
+use Glpi\Http\Attribute\ReadOnlySession;
 use Glpi\Http\Firewall;
 use Glpi\Security\Attribute\SecurityStrategy;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -60,6 +61,7 @@ final class QuestionDropdownValuesController extends AbstractController
         methods: "POST"
     )]
     #[SecurityStrategy(Firewall::STRATEGY_NO_CHECK)]
+    #[ReadOnlySession]
     public function __invoke(Request $request): Response
     {
         $question = $this->loadQuestion($request);

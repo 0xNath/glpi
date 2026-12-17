@@ -61,6 +61,7 @@ if (isset($_GET["display_type"])) {
 
     switch ($itemtype) {
         case 'Stat':
+            Session::writeClose();
             if (isset($_GET["item_type_param"])) {
                 $params = Toolbox::decodeArrayFromInput($_GET["item_type_param"]);
                 switch ($params["type"]) {
@@ -115,6 +116,7 @@ if (isset($_GET["display_type"])) {
                 }
             }
             $params = Search::manageParams($itemtype, $_GET);
+            Session::writeClose();
             Search::showList($itemtype, $params);
     }
 }

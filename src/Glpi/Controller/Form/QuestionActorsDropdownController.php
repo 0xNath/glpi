@@ -42,6 +42,7 @@ use Glpi\Form\AccessControl\FormAccessControlManager;
 use Glpi\Form\AccessControl\FormAccessParameters;
 use Glpi\Form\Dropdown\FormActorsDropdown;
 use Glpi\Form\Form;
+use Glpi\Http\Attribute\ReadOnlySession;
 use Glpi\Http\Firewall;
 use Glpi\Security\Attribute\SecurityStrategy;
 use Session;
@@ -58,6 +59,7 @@ final class QuestionActorsDropdownController extends AbstractController
         methods: "POST"
     )]
     #[SecurityStrategy(Firewall::STRATEGY_AUTHENTICATED)]
+    #[ReadOnlySession]
     public function __invoke(Request $request): Response
     {
         $this->checkFormAccessPolicies($request);
