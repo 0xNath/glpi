@@ -63,6 +63,8 @@ if (isset($_GET['docid'])) {
         $exception->setMessageToDisplay(sprintf(__('File %s not found.'), $doc->fields['filename']));
         throw $exception;
     } elseif ($doc->canViewFile($_GET)) {
+        Session::writeClose();
+
         if (
             $doc->fields['sha1sum']
             && $doc->fields['sha1sum'] != sha1_file(GLPI_DOC_DIR . "/" . $doc->fields['filepath'])
@@ -112,6 +114,8 @@ if (isset($_GET['docid'])) {
         }
 
         if ($send && file_exists($send)) {
+            Session::writeClose();
+
             return Toolbox::getFileAsResponse($send, $splitter[1], $mime, $expires_headers);
         } else {
             $exception = new AccessDeniedHttpException();

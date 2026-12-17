@@ -43,6 +43,8 @@ use Glpi\Exception\Http\BadRequestHttpException;
 header("Content-Type: application/json; charset=UTF-8");
 Html::header_nocache();
 
+Session::writeClose();
+
 /**
  * Safe JSON response.
  * @psalm-taint-escape has_quotes

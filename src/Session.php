@@ -119,7 +119,7 @@ class Session
      */
     public static function writeClose()
     {
-        if ($_SESSION['glpi_use_mode'] !== self::DEBUG_MODE) {
+        if (session_status() === PHP_SESSION_ACTIVE && ($_SESSION['glpi_use_mode'] ?? null) !== self::DEBUG_MODE) {
             session_write_close();
         }
     }

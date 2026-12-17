@@ -38,6 +38,7 @@ use Glpi\Controller\AbstractController;
 use Glpi\Form\AccessControl\FormAccessParameters;
 use Glpi\Form\ServiceCatalog\HomeSearchManager;
 use Glpi\Form\ServiceCatalog\ItemRequest;
+use Glpi\Http\Attribute\ReadOnlySession;
 use Glpi\Http\Firewall;
 use Glpi\Security\Attribute\SecurityStrategy;
 use Session;
@@ -48,6 +49,7 @@ use Symfony\Component\Routing\Attribute\Route;
 final class SearchController extends AbstractController
 {
     #[SecurityStrategy(Firewall::STRATEGY_HELPDESK_ACCESS)]
+    #[ReadOnlySession]
     #[Route(
         "/Helpdesk/Search",
         name: "glpi_helpdesk_search",
