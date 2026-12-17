@@ -149,9 +149,7 @@ class DBmysqlIterator implements SeekableIterator, Countable
         $this->buildQuery($criteria);
         $this->res = false;
         if ($this->conn) {
-            $stmt = $this->conn->prepare($this->sql ?? '');
-            $this->conn->executeStatement($stmt, $this->values);
-            $this->res = $this->conn->getStatementResult($stmt);
+            $this->res = $this->conn->executePreparedQuery($this->sql ?? '', $this->values);
         }
         $this->count = $this->res instanceof mysqli_result ? $this->conn->numrows($this->res) : 0;
         $this->setPosition(0);

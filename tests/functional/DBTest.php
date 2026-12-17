@@ -596,6 +596,115 @@ class DBTest extends GLPITestCase
         $this->assertSame('42', $result->fetch_assoc()['value']);
     }
 
+    public function testInternalPreparedStatementPoolReusesStatementsAndValidatesParams(): void
+    {
+        $db = new \DB();
+        try {
+            $read_prepares = static function (\DB $conn): int {
+                $res = $conn->doQuery("SHOW SESSION STATUS LIKE 'Com_stmt_prepare'");
+                $row = $res->fetch_assoc();
+                return (int) ($row['Value'] ?? 0);
+            };
+
+            // Warm 1st execution, then verify 9 subsequent identical requests do 0 additional COM_STMT_PREPARE.
+            $before = $read_prepares($db);
+            for ($i = 0; $i < 10; $i++) {
+                $row = $db->request([
+                    'SELECT' => ['name', 'value'],
+                    'FROM'   => 'glpi_configs',
+                    'WHERE'  => ['context' => 'core', 'name' => 'version'],
+                    'LIMIT'  => 1,
+                ])->current();
+                $this->assertIsArray($row);
+                $this->assertSame('version', $row['name']);
+            }
+            $after = $read_prepares($db);
+            $this->assertSame(1, $after - $before, 'Repeated identical DB->request() calls must reuse pooled mysqli_stmt');
+
+            // External prepare() must remain isolated so callers closing $stmt never close a pooled statement.
+            $external_stmt = $db->prepare('SELECT `name`, `value` FROM `glpi_configs` WHERE `context` = ? AND `name` = ? LIMIT 1');
+            $db->executeStatement($external_stmt, ['core', 'version']);
+            $ext_res = $db->getStatementResult($external_stmt);
+            $this->assertSame('version', $ext_res->fetch_assoc()['name']);
+            $external_stmt->close();
+
+            // Pooled internal execution of the exact same SQL must still work after external $stmt->close().
+            $row_after_close = $db->request([
+                'SELECT' => ['name', 'value'],
+                'FROM'   => 'glpi_configs',
+                'WHERE'  => ['context' => 'core', 'name' => 'version'],
+                'LIMIT'  => 1,
+            ])->current();
+            $this->assertSame('version', $row_after_close['name']);
+
+            // clearSchemaCache() must flush the statement pool cleanly.
+            $db->clearSchemaCache();
+            $before_after_flush = $read_prepares($db);
+            $db->request([
+                'SELECT' => ['name', 'value'],
+                'FROM'   => 'glpi_configs',
+                'WHERE'  => ['context' => 'core', 'name' => 'version'],
+                'LIMIT'  => 1,
+            ])->current();
+            $this->assertSame(1, $read_prepares($db) - $before_after_flush);
+
+            // Exceeding the 64-entry LRU capacity must evict and close the oldest statement cleanly.
+            for ($k = 0; $k < 70; $k++) {
+                $res_k = $db->doQuery((new Select())->setQuery("SELECT ? AS `c_{$k}`")->setParams([$k]));
+                $this->assertSame((string) $k, $res_k->fetch_assoc()["c_{$k}"]);
+            }
+
+            // Stringable and boolean parameters must bind cleanly.
+            $stringable = new class implements \Stringable {
+                public function __toString(): string
+                {
+                    return 'str_obj';
+                }
+            };
+            $bool_stmt = $db->prepare('SELECT ? AS `t`, ? AS `f`, ? AS `s`');
+            $db->executeStatement($bool_stmt, [true, false, $stringable]);
+            $bound_row = $db->getStatementResult($bool_stmt)->fetch_assoc();
+            $this->assertSame(['t' => '1', 'f' => '0', 's' => 'str_obj'], $bound_row);
+            $bool_stmt->close();
+
+            // Non-scalar / non-Stringable values (e.g. array, stdClass) must throw StatementException instead of inserting "Array".
+            $bad_stmt = $db->prepare('SELECT ? AS `bad`');
+            try {
+                foreach ([['unexpected_array'], new \stdClass()] as $bad_param) {
+                    try {
+                        $db->executeStatement($bad_stmt, [$bad_param]);
+                        $this->fail('Expected StatementException for non-scalar bound parameter');
+                    } catch (StatementException $e) {
+                        $this->assertStringContainsString('Invalid parameter of type', $e->getMessage());
+                    }
+                }
+            } finally {
+                @$bad_stmt->close();
+            }
+
+            // Pooled statement execution failures must preserve $db->errno() and $e->getCode() even after @$stmt->close().
+            $drop_tbl = 'glpi_stmt_pool_drop_' . bin2hex(random_bytes(4));
+            $db2 = new \DB();
+            try {
+                $db2->doQuery(sprintf('CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL PRIMARY KEY) ENGINE=InnoDB', $drop_tbl));
+                $this->assertSame(0, $db->request(['FROM' => $drop_tbl])->count()); // pools SELECT * FROM $drop_tbl on $db
+                $db2->doQuery(sprintf('DROP TABLE `%s`', $drop_tbl)); // drop on $db2 without clearing $db's pool
+                try {
+                    $db->request(['FROM' => $drop_tbl]);
+                    $this->fail('Expected StatementException (1146) when pooled table was dropped');
+                } catch (StatementException $e) {
+                    $this->assertSame(1146, $e->getCode());
+                    $this->assertSame(1146, $db->errno(), 'Closing failed pooled statement must not wipe $db->errno() to 0');
+                }
+            } finally {
+                $db2->doQuery(sprintf('DROP TABLE IF EXISTS `%s`', $drop_tbl));
+                $db2->close();
+            }
+        } finally {
+            $db->close();
+        }
+    }
+
     public function testListTables()
     {
         $instance = new \DB();
