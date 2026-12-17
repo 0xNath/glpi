@@ -392,13 +392,47 @@ class CommonDBTM extends CommonGLPI
      */
     public static function getFromIter(DBmysqlIterator $iter)
     {
-        $item = new static();
+        global $DB;
+
+        $index_name = static::getIndexName();
+        $table = static::getTable();
+        $can_hydrate_directly = false;
+
+        if (
+            $table !== ''
+            && !$iter->isFailed()
+            && (new ReflectionMethod(static::class, 'getFromDB'))->class === self::class
+        ) {
+            $table_fields = $DB->listFields($table);
+            $result_fields = $iter->fetchFields();
+            if ($table_fields !== [] && count($result_fields) === count($table_fields)) {
+                $seen_fields = [];
+                foreach ($result_fields as $field_info) {
+                    if (
+                        ($field_info->orgtable === $table || ($field_info->orgtable === '' && $field_info->table === $table))
+                        && $field_info->name === $field_info->orgname
+                        && isset($table_fields[$field_info->name])
+                        && !isset($seen_fields[$field_info->name])
+                    ) {
+                        $seen_fields[$field_info->name] = true;
+                    } else {
+                        break;
+                    }
+                }
+                $can_hydrate_directly = (count($seen_fields) === count($table_fields));
+            }
+        }
 
         foreach ($iter as $row) {
-            if (!isset($row[static::getIndexName()])) {
+            if (!isset($row[$index_name])) {
                 continue;
             }
-            if ($item->getFromDB($row[static::getIndexName()])) {
+            $item = new static();
+            if ($can_hydrate_directly) {
+                $item->fields = $row;
+                $item->post_getFromDB();
+                yield $item;
+            } elseif ($item->getFromDB($row[$index_name])) {
                 yield $item;
             }
         }
@@ -421,15 +455,23 @@ class CommonDBTM extends CommonGLPI
     {
         global $DB;
 
-        $criteria = [
-            'SELECT' => static::getIndexName(),
-            'FROM'   => static::getTable(),
-            'WHERE'  => $criteria,
+        $can_hydrate_directly = (new ReflectionMethod($this, 'getFromDB'))->class === self::class;
+        $request = [
+            'FROM'  => static::getTable(),
+            'WHERE' => $criteria,
         ];
+        if (!$can_hydrate_directly) {
+            $request['SELECT'] = static::getIndexName();
+        }
 
-        $iter = $DB->request($criteria);
+        $iter = $DB->request($request);
         if (count($iter) === 1) {
             $row = $iter->current();
+            if ($can_hydrate_directly) {
+                $this->fields = $row;
+                $this->post_getFromDB();
+                return true;
+            }
             return $this->getFromDB($row[static::getIndexName()]);
         } elseif (count($iter) > 1) {
             throw new TooManyResultsException(
@@ -1131,19 +1173,36 @@ class CommonDBTM extends CommonGLPI
             $job         = new Ticket();
             $itemsticket = new Item_Ticket();
 
-            $iterator = $DB->request([
+            $links = iterator_to_array($DB->request([
                 'FROM'   => 'glpi_items_tickets',
                 'WHERE'  => [
                     'items_id'  => $this->getID(),
                     'itemtype'  => static::class,
                 ],
-            ]);
+            ]), false);
 
-            foreach ($iterator as $data) {
-                $cnt = countElementsInTable('glpi_items_tickets', ['tickets_id' => $data['tickets_id']]);
-                $itemsticket->delete(["id" => $data["id"]]);
-                if ($cnt === 1 && !$CFG_GLPI["keep_tickets_on_delete"]) {
-                    $job->delete(["id" => $data["tickets_id"]]);
+            if ($links !== []) {
+                $ticket_ids = array_values(array_unique(array_column($links, 'tickets_id')));
+                $counts_by_ticket = [];
+                $counts_it = $DB->request([
+                    'SELECT'  => ['tickets_id'],
+                    'COUNT'   => 'cpt',
+                    'FROM'    => 'glpi_items_tickets',
+                    'WHERE'   => ['tickets_id' => $ticket_ids],
+                    'GROUPBY' => ['tickets_id'],
+                ]);
+                foreach ($counts_it as $count_row) {
+                    $counts_by_ticket[$count_row['tickets_id']] = (int) $count_row['cpt'];
+                }
+
+                foreach ($links as $data) {
+                    $tid = $data['tickets_id'];
+                    $cnt = $counts_by_ticket[$tid] ?? 0;
+                    $itemsticket->delete(["id" => $data["id"]]);
+                    if ($cnt === 1 && !$CFG_GLPI["keep_tickets_on_delete"]) {
+                        $job->delete(["id" => $tid]);
+                    }
+                    $counts_by_ticket[$tid] = max(0, $cnt - 1);
                 }
             }
         }
@@ -5929,18 +5988,26 @@ class CommonDBTM extends CommonGLPI
                 isset($input["users_id"]) && $input["users_id"] != 0
                 && $user->getFromDB($input["users_id"])
             ) {
-                $group_user  = new Group_User();
-                $groups_user = $group_user->find(['users_id' => $input["users_id"]]);
-                $input['_groups_id_of_user'] = [];
-                foreach ($groups_user as $group) {
-                    $item = new Group();
-                    if (
-                        $item->getFromDB($group['groups_id'])
-                        && $item->fields['is_itemgroup'] == 1
-                    ) {
-                        $input['_groups_id_of_user'][] = $group['groups_id'];
-                    }
-                }
+                global $DB;
+                $gu_table = Group_User::getTable();
+                $g_table  = Group::getTable();
+                $groups_it = $DB->request([
+                    'SELECT'     => ["$gu_table.groups_id"],
+                    'FROM'       => $gu_table,
+                    'INNER JOIN' => [
+                        $g_table => [
+                            'ON' => [
+                                $gu_table => 'groups_id',
+                                $g_table  => 'id',
+                            ],
+                        ],
+                    ],
+                    'WHERE'      => [
+                        "$gu_table.users_id"    => $input["users_id"],
+                        "$g_table.is_itemgroup" => 1,
+                    ],
+                ]);
+                $input['_groups_id_of_user']         = array_column(iterator_to_array($groups_it, false), 'groups_id');
                 $input['_locations_id_of_user']      = $user->fields['locations_id'];
                 $input['_default_groups_id_of_user'] = $user->fields['groups_id'];
             }
@@ -6150,19 +6217,50 @@ class CommonDBTM extends CommonGLPI
      */
     public static function getByIds(array $ids): array
     {
-        $items = [];
+        global $DB;
 
+        $ordered_ids = [];
         foreach ($ids as $id) {
-            if (!is_numeric($id)) {
+            if (is_numeric($id)) {
+                $ordered_ids[] = (int) $id;
+            }
+        }
+        if ($ordered_ids === []) {
+            return [];
+        }
+
+        if ((new ReflectionMethod(static::class, 'getFromDB'))->class !== self::class) {
+            $by_id = [];
+            foreach (array_unique($ordered_ids) as $unique_id) {
+                $item = static::getById($unique_id);
+                if ($item) {
+                    $by_id[$unique_id] = $item;
+                }
+            }
+        } else {
+            $table = static::getTable();
+            $index_name = static::getIndexName();
+            $iterator = $DB->request([
+                'FROM'  => $table,
+                'WHERE' => [$table . '.' . $index_name => array_values(array_unique($ordered_ids))],
+            ]);
+            $by_id = [];
+            foreach ($iterator as $row) {
+                $item = new static();
+                $item->fields = $row;
+                $item->post_getFromDB();
+                $by_id[(int) $row[$index_name]] = $item;
+            }
+        }
+
+        $items = [];
+        $seen = [];
+        foreach ($ordered_ids as $id) {
+            if (!isset($by_id[$id])) {
                 continue;
             }
-
-            $item = static::getById((int) $id);
-            if (!$item) {
-                continue;
-            }
-
-            $items[] = $item;
+            $items[] = isset($seen[$id]) ? clone $by_id[$id] : $by_id[$id];
+            $seen[$id] = true;
         }
 
         return $items;

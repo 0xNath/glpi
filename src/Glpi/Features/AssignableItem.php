@@ -296,6 +296,15 @@ trait AssignableItem
     {
         global $DB;
 
+        if (
+            !array_key_exists('_groups_id', $this->input)
+            && !array_key_exists('_groups_id_tech', $this->input)
+        ) {
+            $this->fields['groups_id'] ??= [];
+            $this->fields['groups_id_tech'] ??= [];
+            return;
+        }
+
         // Find existing links
         $existing_links = [];
         if (!$this->isNewItem()) {
