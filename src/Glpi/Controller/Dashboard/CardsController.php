@@ -40,9 +40,9 @@ use Glpi\Dashboard\Grid;
 use Glpi\Error\ErrorHandler;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Exception\Http\BadRequestHttpException;
+use Glpi\Http\Attribute\ReadOnlySession;
 use Glpi\Http\Firewall;
 use Glpi\Security\Attribute\SecurityStrategy;
-use Session;
 use Symfony\Component\HttpFoundation\Exception\JsonException;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -60,6 +60,7 @@ final class CardsController extends AbstractController
      */
     #[Route("/Dashboard/Cards", name: "glpi_dashboard_cards", methods: "POST")]
     #[SecurityStrategy(Firewall::STRATEGY_AUTHENTICATED)]
+    #[ReadOnlySession]
     public function __invoke(Request $request): Response
     {
         // A JSON body is not subject to `max_input_vars` and keeps the types of the card options.
@@ -78,9 +79,6 @@ final class CardsController extends AbstractController
         if (!(new Dashboard($dashboard_key))->canViewCurrent()) {
             throw new AccessDeniedHttpException();
         }
-
-        // The cards only read the session: its lock must not make the other requests of the page wait.
-        Session::writeClose();
 
         $grid = new Grid($dashboard_key);
 

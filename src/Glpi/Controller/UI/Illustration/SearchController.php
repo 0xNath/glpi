@@ -35,6 +35,7 @@
 namespace Glpi\Controller\UI\Illustration;
 
 use Glpi\Controller\AbstractController;
+use Glpi\Http\Attribute\ReadOnlySession;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
@@ -45,6 +46,7 @@ final class SearchController extends AbstractController
         "/UI/Illustration/Search",
         name: "glpi_ui_illustration_search",
     )]
+    #[ReadOnlySession]
     public function __invoke(Request $request): Response
     {
         // Read parameters

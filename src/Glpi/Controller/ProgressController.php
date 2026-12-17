@@ -34,6 +34,7 @@
 
 namespace Glpi\Controller;
 
+use Glpi\Http\Attribute\ReadOnlySession;
 use Glpi\Http\Firewall;
 use Glpi\Progress\ProgressStorage;
 use Glpi\Security\Attribute\SecurityStrategy;
@@ -49,6 +50,7 @@ class ProgressController extends AbstractController
 
     #[Route("/progress/check/{key}", methods: 'GET')]
     #[SecurityStrategy(Firewall::STRATEGY_NO_CHECK)]
+    #[ReadOnlySession]
     public function check(string $key): Response
     {
         $progress = $this->progress_storage->getProgressIndicator($key);

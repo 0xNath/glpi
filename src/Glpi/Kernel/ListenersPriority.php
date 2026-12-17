@@ -36,6 +36,7 @@ namespace Glpi\Kernel;
 
 use Glpi\Kernel\Listener\ControllerListener\CheckCsrfListener;
 use Glpi\Kernel\Listener\ControllerListener\FirewallStrategyListener;
+use Glpi\Kernel\Listener\ControllerListener\ReadOnlySessionListener;
 use Glpi\Kernel\Listener\PostBootListener\BootPlugins;
 use Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates;
 use Glpi\Kernel\Listener\PostBootListener\CustomObjectsAutoloaderRegistration;
@@ -164,6 +165,9 @@ final class ListenersPriority
 
         // Applies the security strategy of the controller (authentication, profile rights, ...).
         FirewallStrategyListener::class => 10,
+
+        // Releases the PHP session lock for read-only controllers after security checks.
+        ReadOnlySessionListener::class  => 0,
     ];
 
     private function __construct() {}
