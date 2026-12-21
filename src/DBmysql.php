@@ -33,7 +33,6 @@
  * ---------------------------------------------------------------------
  */
 
-use Glpi\DBAL\AbstractQuery;
 use Glpi\DBAL\Parts\BasePart;
 use Glpi\DBAL\Parts\Delete;
 use Glpi\DBAL\Parts\Insert;
@@ -1600,12 +1599,15 @@ class DBmysql
                 && !in_array($key, ['OR', 'AND', 'NOT', 'FKEY', 'ON', 'RAW'], true)
             ) {
                 $first_where_column ??= $key;
-                if (!is_array($val) && !($val instanceof AbstractQuery)) {
-                    $where_defaults[$key] = (is_string($val) && strtolower($val) === 'null') ? null : $val;
+                if (!is_array($val)) {
+                    if (!($val instanceof AbstractQuery)) {
+                        $where_defaults[$key] = (is_string($val) && strtolower($val) === 'null') ? null : $val;
+                    }
                 } elseif (
                     count($val) === 2
                     && ($val[0] ?? null) === '='
-                    && !is_array($val[1] ?? null)
+                    && array_key_exists(1, $val)
+                    && !is_array($val[1])
                     && !($val[1] instanceof AbstractQuery)
                 ) {
                     $where_defaults[$key] = $val[1];
