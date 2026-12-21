@@ -42,8 +42,10 @@ use Glpi\Debug\Profile;
 use Glpi\Exception\Database\StatementException;
 use Glpi\Tests\GLPITestCase;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
+use mysqli_stmt;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\LogLevel;
+use Stringable;
 
 /* Test for inc/dbmysql.class.php */
 
@@ -594,6 +596,208 @@ class DBTest extends GLPITestCase
         $result = $db->doQuery($select);
         $this->assertInstanceOf(\mysqli_result::class, $result);
         $this->assertSame('42', $result->fetch_assoc()['value']);
+    }
+
+    public function testInternalPreparedStatementPoolReusesStatementsAndValidatesParams(): void
+    {
+        $db = new \DB();
+        try {
+            $read_prepares = static function (\DB $conn): int {
+                $res = $conn->doQuery("SHOW SESSION STATUS LIKE 'Com_stmt_prepare'");
+                $row = $res->fetch_assoc();
+                return (int) ($row['Value'] ?? 0);
+            };
+
+            // Warm 1st execution, then verify 9 subsequent identical requests do 0 additional COM_STMT_PREPARE.
+            $before = $read_prepares($db);
+            for ($i = 0; $i < 10; $i++) {
+                $row = $db->request([
+                    'SELECT' => ['name', 'value'],
+                    'FROM'   => 'glpi_configs',
+                    'WHERE'  => ['context' => 'core', 'name' => 'version'],
+                    'LIMIT'  => 1,
+                ])->current();
+                $this->assertIsArray($row);
+                $this->assertSame('version', $row['name']);
+            }
+            $after = $read_prepares($db);
+            $this->assertSame(1, $after - $before, 'Repeated identical DB->request() calls must reuse pooled mysqli_stmt');
+
+            // External prepare() must remain isolated so callers closing $stmt never close a pooled statement.
+            $external_stmt = $db->prepare('SELECT `name`, `value` FROM `glpi_configs` WHERE `context` = ? AND `name` = ? LIMIT 1');
+            $db->executeStatement($external_stmt, ['core', 'version']);
+            $ext_res = $db->getStatementResult($external_stmt);
+            $this->assertSame('version', $ext_res->fetch_assoc()['name']);
+            $external_stmt->close();
+
+            // Pooled internal execution of the exact same SQL must still work after external $stmt->close().
+            $row_after_close = $db->request([
+                'SELECT' => ['name', 'value'],
+                'FROM'   => 'glpi_configs',
+                'WHERE'  => ['context' => 'core', 'name' => 'version'],
+                'LIMIT'  => 1,
+            ])->current();
+            $this->assertSame('version', $row_after_close['name']);
+
+            // clearSchemaCache() must flush the statement pool cleanly.
+            $db->clearSchemaCache();
+            $before_after_flush = $read_prepares($db);
+            $db->request([
+                'SELECT' => ['name', 'value'],
+                'FROM'   => 'glpi_configs',
+                'WHERE'  => ['context' => 'core', 'name' => 'version'],
+                'LIMIT'  => 1,
+            ])->current();
+            $this->assertSame(1, $read_prepares($db) - $before_after_flush);
+
+            // Exceeding the 64-entry LRU capacity must evict and close the oldest statement cleanly.
+            for ($k = 0; $k < 70; $k++) {
+                $res_k = $db->doQuery((new Select())->setQuery("SELECT ? AS `c_{$k}`")->setParams([$k]));
+                $this->assertSame((string) $k, $res_k->fetch_assoc()["c_{$k}"]);
+            }
+
+            // Stringable and boolean parameters must bind cleanly.
+            $stringable = new class implements Stringable {
+                public function __toString(): string
+                {
+                    return 'str_obj';
+                }
+            };
+            $bool_stmt = $db->prepare('SELECT ? AS `t`, ? AS `f`, ? AS `s`');
+            $db->executeStatement($bool_stmt, [true, false, $stringable]);
+            $bound_row = $db->getStatementResult($bool_stmt)->fetch_assoc();
+            $this->assertSame(['t' => '1', 'f' => '0', 's' => 'str_obj'], $bound_row);
+            $bool_stmt->close();
+
+            // Non-scalar / non-Stringable values (e.g. array, stdClass) must throw StatementException instead of inserting "Array".
+            $bad_stmt = $db->prepare('SELECT ? AS `bad`');
+            try {
+                foreach ([['unexpected_array'], new \stdClass()] as $bad_param) {
+                    try {
+                        $db->executeStatement($bad_stmt, [$bad_param]);
+                        $this->fail('Expected StatementException for non-scalar bound parameter');
+                    } catch (StatementException $e) {
+                        $this->assertStringContainsString('Invalid parameter of type', $e->getMessage());
+                    }
+                }
+            } finally {
+                @$bad_stmt->close();
+            }
+
+            // Pooled statement execution failures must preserve $db->errno() and $e->getCode() even after @$stmt->close().
+            $drop_tbl = 'glpi_stmt_pool_drop_' . bin2hex(random_bytes(4));
+            $db2 = new \DB();
+            try {
+                $db2->doQuery(sprintf('CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL PRIMARY KEY) ENGINE=InnoDB', $drop_tbl));
+                $this->assertSame(0, $db->request(['FROM' => $drop_tbl])->count()); // pools SELECT * FROM $drop_tbl on $db
+                $db2->doQuery(sprintf('DROP TABLE `%s`', $drop_tbl)); // drop on $db2 without clearing $db's pool
+                try {
+                    $db->request(['FROM' => $drop_tbl]);
+                    $this->fail('Expected StatementException (1146) when pooled table was dropped');
+                } catch (StatementException $e) {
+                    $this->assertSame(1146, $e->getCode());
+                    $this->assertSame(1146, $db->errno(), 'Closing failed pooled statement must not wipe $db->errno() to 0');
+                }
+            } finally {
+                $db2->doQuery(sprintf('DROP TABLE IF EXISTS `%s`', $drop_tbl));
+                $db2->close();
+            }
+
+            // Caught query error inside a transaction followed by $db->rollBack() must reset $db->errno() to 0.
+            $db->beginTransaction();
+            try {
+                $db->request(['FROM' => 'glpi_nonexistent_rollback_errno_probe']);
+                $this->fail('Expected StatementException for missing table');
+            } catch (StatementException $e) {
+                $this->assertSame(1146, $e->getCode());
+                $this->assertSame(1146, $db->errno());
+            }
+            $db->rollBack();
+            $this->assertSame(0, $db->errno(), 'rollBack() must clear sticky last_errno');
+            $this->assertSame('', $db->error(), 'rollBack() must clear sticky last_error');
+
+            // Nested DBmysqlIterator loops executing the exact same SQL must reuse the pooled statement
+            // without corrupting the outer buffered result set.
+            $nested_criteria = [
+                'SELECT' => ['name'],
+                'FROM'   => 'glpi_configs',
+                'WHERE'  => [
+                    'context' => 'core',
+                    'name'    => ['version', 'dbversion'],
+                ],
+                'ORDER'  => 'name ASC',
+            ];
+            $db->request($nested_criteria)->current(); // warm pool
+            $before_nested = $read_prepares($db);
+            $outer_seen = [];
+            $inner_seen = [];
+            foreach ($db->request($nested_criteria) as $outer_row) {
+                $outer_seen[] = $outer_row['name'];
+                foreach ($db->request($nested_criteria) as $inner_row) {
+                    $inner_seen[] = $outer_row['name'] . ':' . $inner_row['name'];
+                }
+            }
+            $this->assertSame(0, $read_prepares($db) - $before_nested, 'Nested same-SQL iterators must reuse pooled statement');
+            $this->assertSame(['dbversion', 'version'], $outer_seen);
+            $this->assertSame(
+                ['dbversion:dbversion', 'dbversion:version', 'version:dbversion', 'version:version'],
+                $inner_seen
+            );
+
+            // clone $db + $clone->clearSchemaCache() / $clone->close() must leave original $db and its pooled statements healthy.
+            $before_clone = $read_prepares($db);
+            $cloned_db = clone $db;
+            $cloned_db->clearSchemaCache();
+            $cloned_db->close();
+            $this->assertTrue($db->connected, 'Closing a clone must not close the original shared mysqli handle');
+            $after_clone_rows = iterator_to_array($db->request($nested_criteria), false);
+            $this->assertCount(2, $after_clone_rows);
+            $this->assertSame(0, $read_prepares($db) - $before_clone, 'clone clearSchemaCache()/close() must not close original pooled statements');
+
+            // Reused pooled statement failing with MySQL errno 1615 (ER_NEED_REPREPARE) must close and retry once with a fresh prepare().
+            $reprepare_db = new class extends \DB {
+                public bool $fail_next_with_1615 = false;
+                public int $prepare_calls = 0;
+
+                public function prepare($query)
+                {
+                    $this->prepare_calls++;
+                    return parent::prepare($query);
+                }
+
+                public function executeStatement(mysqli_stmt $stmt, ?array $params = null, ?array $types = null): void
+                {
+                    if ($this->fail_next_with_1615) {
+                        $this->fail_next_with_1615 = false;
+                        throw new StatementException('Prepared statement needs to be re-prepared (1615)', 1615);
+                    }
+                    parent::executeStatement($stmt, $params, $types);
+                }
+            };
+            try {
+                $reprepare_criteria = [
+                    'SELECT' => ['name', 'value'],
+                    'FROM'   => 'glpi_configs',
+                    'WHERE'  => ['context' => 'core', 'name' => 'version'],
+                    'LIMIT'  => 1,
+                ];
+                $this->assertSame('version', $reprepare_db->request($reprepare_criteria)->current()['name']);
+                $this->assertSame(1, $reprepare_db->prepare_calls);
+
+                $reprepare_db->fail_next_with_1615 = true;
+                $this->assertSame('version', $reprepare_db->request($reprepare_criteria)->current()['name']);
+                $this->assertSame(2, $reprepare_db->prepare_calls, 'ER_NEED_REPREPARE (1615) on reused statement must retry once with a fresh prepare()');
+                $this->assertSame(0, $reprepare_db->errno());
+
+                // Subsequent call must reuse the freshly re-pooled statement without preparing again.
+                $this->assertSame('version', $reprepare_db->request($reprepare_criteria)->current()['name']);
+                $this->assertSame(2, $reprepare_db->prepare_calls);
+            } finally {
+                $reprepare_db->close();
+            }
+        } finally {
+            $db->close();
+        }
     }
 
     public function testListTables()
