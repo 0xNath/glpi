@@ -97,6 +97,15 @@ class DBTest extends GLPITestCase
             try {
                 $this->assertTrue($db_first_uncached->tableExists('glpi_configs', false));
                 $this->assertSame(1, $db_first_uncached->list_tables_calls);
+
+                $db_third_after_uncached = $make_counting_db();
+                try {
+                    $this->assertTrue($db_third_after_uncached->tableExists('glpi_users'));
+                    $this->assertSame(0, $db_third_after_uncached->list_tables_calls, 'Third connection must still hit warm $GLPI_CACHE after uncached tableExists()');
+                } finally {
+                    $db_third_after_uncached->close();
+                }
+
                 $this->assertTrue($db_first_uncached->tableExists('glpi_users'));
                 $this->assertSame(1, $db_first_uncached->list_tables_calls, 'Warm persistent table map must survive initial uncached tableExists()');
             } finally {
