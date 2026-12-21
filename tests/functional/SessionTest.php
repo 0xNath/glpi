@@ -1572,7 +1572,27 @@ class SessionTest extends DbTestCase
             );
             $this->assertCount(1, $queries, 'checkValidSessionId() must validate active session and user profile in 1 SQL query');
 
-            // Impersonate another user: login_session_uid belongs to admin while glpiID is tech.
+            // Empty glpiactive_entity array (with glpishowallentities disabled) must NEVER have its
+            // FALSE entity restriction dropped by numeric array key collision with EXISTS (...).
+            $saved_active_entity = $_SESSION['glpiactive_entity'];
+            $saved_show_all = $_SESSION['glpishowallentities'] ?? null;
+            $_SESSION['glpishowallentities'] = 0;
+            $_SESSION['glpiactive_entity'] = [];
+            try {
+                \Session::checkValidSessionId();
+                $this->fail('Empty glpiactive_entity array must throw SessionExpiredException');
+            } catch (SessionExpiredException) {
+                // Expected: getEntitiesRestrictCriteria(..., [], true) restricts to FALSE.
+            } finally {
+                $_SESSION['glpiactive_entity'] = $saved_active_entity;
+                if ($saved_show_all === null) {
+                    unset($_SESSION['glpishowallentities']);
+                } else {
+                    $_SESSION['glpishowallentities'] = $saved_show_all;
+                }
+            }
+
+            // Impersonate another user: Session::init() rotates login_session_uid for the impersonated user.
             $tech_id = getItemByTypeName(\User::class, 'tech', true);
             $this->assertTrue(\Session::startImpersonating($tech_id));
             $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;

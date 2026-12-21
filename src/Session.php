@@ -1231,7 +1231,8 @@ class Session
                     $user_table . '.is_active'  => 1,
                     $user_table . '.is_deleted' => 0,
                     $pu_table . '.profiles_id'  => $profile_id,
-                ] + getEntitiesRestrictCriteria($pu_table, 'entities_id', $entity_id, true),
+                    getEntitiesRestrictCriteria($pu_table, 'entities_id', $entity_id, true),
+                ],
                 'GROUPBY'   => [$profile_table . '.id'],
             ]
         );

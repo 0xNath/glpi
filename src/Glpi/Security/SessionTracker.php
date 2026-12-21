@@ -51,6 +51,7 @@ use Glpi\Toolbox\IPUtilities;
 use JsonException;
 use Log;
 use RuntimeException;
+use Safe\Exceptions\FilesystemException;
 use Safe\Exceptions\NetworkException;
 use Session;
 use Throwable;
@@ -312,7 +313,11 @@ final class SessionTracker
         if (ini_get('session.save_handler') === 'files' && $session) {
             $session_file_path = session_save_path() . DIRECTORY_SEPARATOR . $session['session_file'];
             if (file_exists($session_file_path)) {
-                @unlink($session_file_path);
+                try {
+                    @unlink($session_file_path);
+                } catch (FilesystemException) {
+                    // Session file may have already been removed concurrently.
+                }
             }
         } elseif (ini_get('session.save_handler') === 'redis' && $session) {
             try {
@@ -582,7 +587,11 @@ final class SessionTracker
             if ($save_handler === 'files') {
                 $session_file_path = $save_path . DIRECTORY_SEPARATOR . $session['session_file'];
                 if (file_exists($session_file_path)) {
-                    @unlink($session_file_path);
+                    try {
+                        @unlink($session_file_path);
+                    } catch (FilesystemException) {
+                        // Session file may have already been removed concurrently.
+                    }
                 }
             } elseif ($save_handler === 'redis') {
                 try {
