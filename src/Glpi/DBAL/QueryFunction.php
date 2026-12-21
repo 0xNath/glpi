@@ -238,7 +238,7 @@ class QueryFunction
             default => $name,
         };
         $func_name = strtoupper($func_name);
-        if (preg_match('/^[A-Z][A-Z0-9_]*$/', $func_name) !== 1) {
+        if (preg_match('/^[A-Z][A-Z0-9_]*\z/', $func_name) !== 1) {
             throw new InvalidArgumentException(sprintf('Invalid SQL function name "%s".', $name));
         }
         return self::getExpression($func_name, $params, $args[1] ?? null);
@@ -383,7 +383,7 @@ class QueryFunction
             . '|UNSIGNED(?:\s+INT(?:EGER)?)?'
             . '|YEAR'
             . '|INET6'
-            . ')$/i';
+            . ')\z/i';
         if (preg_match($allowed_cast_pattern, $normalized_type) !== 1) {
             throw new InvalidArgumentException(sprintf('Unsupported SQL CAST target type "%s".', $type));
         }
@@ -403,7 +403,7 @@ class QueryFunction
     public static function convert(QueryElementInterface|string $expression, string $transcoding, ?string $alias = null): QueryExpression
     {
         $normalized_transcoding = trim($transcoding);
-        if (preg_match('/^[a-zA-Z0-9_]+$/', $normalized_transcoding) !== 1) {
+        if (preg_match('/^[a-zA-Z0-9_]+\z/', $normalized_transcoding) !== 1) {
             throw new InvalidArgumentException(sprintf('Invalid SQL CONVERT transcoding "%s".', $transcoding));
         }
 

@@ -195,13 +195,23 @@ class DBTest extends GLPITestCase
         $this->assertSame('`my.table`.`my.field`', \DBmysql::quoteName('`my.table`.`my.field`'));
         $this->assertSame('`has as inside`', \DBmysql::quoteName('`has as inside`'));
         $this->assertSame('`my.table`.`has as inside`', \DBmysql::quoteName('`my.table`.`has as inside`'));
+        $this->assertSame('`table` AS `alias has as inside`', \DBmysql::quoteName('`table` AS `alias has as inside`'));
+        $this->assertSame('`table`.`col has as inside`', \DBmysql::quoteName('table.`col has as inside`'));
+        $this->assertSame(
+            '`table`.`col has as inside` AS `alias has as inside`',
+            \DBmysql::quoteName('table.`col has as inside` AS `alias has as inside`')
+        );
+        $this->assertSame('`my.table`.`field`', \DBmysql::quoteName('`my.table`.field'));
+        $this->assertSame('`table`.`my.field`', \DBmysql::quoteName('table.`my.field`'));
+        $this->assertSame("` ``foo``\n `", \DBmysql::quoteName(" `foo`\n "));
+        $this->assertSame("```foo``\n`", \DBmysql::quoteName("`foo`\n"));
 
-        // 2. buildUpdateOrInsert() must isolate $where inside 'WHERE' (preventing clause collision on columns like 'ORDER' or 'LIMIT')
-        //    and handle non-equality $where criteria / empty $params safely.
+        // 2. buildUpdateOrInsert() must isolate $where inside 'WHERE' (preventing clause collision on columns like 'ORDER', 'LIMIT', or 'WHERE')
+        //    and handle non-equality $where criteria / bare 'NULL' / QuerySubQuery / empty $params safely.
         $table = 'glpi_test_upsert_' . bin2hex(random_bytes(4));
         $db->log_deprecation_warnings = false;
         $db->doQuery(sprintf(
-            'CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `LIMIT` INT NOT NULL, `val` VARCHAR(64) NOT NULL) ENGINE=InnoDB',
+            'CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `LIMIT` INT NOT NULL, `WHERE` INT DEFAULT NULL, `val` VARCHAR(64) NOT NULL) ENGINE=InnoDB',
             $table
         ));
         try {
@@ -225,8 +235,33 @@ class DBTest extends GLPITestCase
             $ins_eq = $db->buildUpdateOrInsert($table, ['val' => 'third'], ['LIMIT' => ['=', 9]]);
             $this->assertSame(sprintf('INSERT INTO `%s` (`LIMIT`, `val`) VALUES (?, ?)', $table), $ins_eq->getQuery());
             $this->assertSame([9, 'third'], $ins_eq->getParams());
+
+            // Column named `WHERE` + bare 'NULL' in $where must bind SQL null on INSERT and wrap ['WHERE' => $where] on UPDATE.
+            $ins_where_col = $db->buildUpdateOrInsert($table, ['val' => 'null_where_row'], ['LIMIT' => 11, 'WHERE' => 'NULL']);
+            $this->assertSame(
+                sprintf('INSERT INTO `%s` (`LIMIT`, `WHERE`, `val`) VALUES (?, ?, ?)', $table),
+                $ins_where_col->getQuery()
+            );
+            $this->assertSame([11, null, 'null_where_row'], $ins_where_col->getParams());
+            $this->assertTrue($db->updateOrInsert($table, ['val' => 'null_where_row'], ['LIMIT' => 11, 'WHERE' => 'NULL']));
+            $this->assertTrue($db->updateOrInsert($table, ['val' => 'updated_where_row'], ['LIMIT' => 11, 'WHERE' => 'NULL']));
+
+            // AbstractQuery (QuerySubQuery) in $where or ['=', QuerySubQuery] must not leak into INSERT column defaults.
+            $subq = new QuerySubQuery([
+                'SELECT' => ['id'],
+                'FROM'   => $table,
+                'WHERE'  => ['id' => 999999],
+            ]);
+            $ins_subq = $db->buildUpdateOrInsert($table, ['LIMIT' => 13, 'val' => 'from_subq'], ['id' => $subq]);
+            $this->assertSame(sprintf('INSERT INTO `%s` (`LIMIT`, `val`) VALUES (?, ?)', $table), $ins_subq->getQuery());
+            $this->assertSame([13, 'from_subq'], $ins_subq->getParams());
+
+            $ins_eq_subq = $db->buildUpdateOrInsert($table, ['LIMIT' => 14, 'val' => 'from_eq_subq'], ['id' => ['=', $subq]]);
+            $this->assertSame(sprintf('INSERT INTO `%s` (`LIMIT`, `val`) VALUES (?, ?)', $table), $ins_eq_subq->getQuery());
+            $this->assertSame([14, 'from_eq_subq'], $ins_eq_subq->getParams());
         } finally {
             $db->doQuery(sprintf('DROP TABLE IF EXISTS `%s`', $table));
+            $db->close();
         }
 
         // 3. getFriendlyNameSearchCriteria() must lowercase multibyte UTF-8 and escape LIKE wildcards `%` and `_`.

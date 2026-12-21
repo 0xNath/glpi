@@ -39,6 +39,7 @@ use Glpi\DBAL\QueryFunction;
 use Glpi\DBAL\QueryIdentifier;
 use Glpi\DBAL\QueryValue;
 use Glpi\Tests\GLPITestCase;
+use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 class QueryFunctionTest extends GLPITestCase
@@ -632,12 +633,15 @@ class QueryFunctionTest extends GLPITestCase
         yield 'timestampdiff injection' => [static fn() => QueryFunction::timestampdiff('SECOND, 1, 1) --', 'a', 'b')];
         yield 'dateAdd interval_unit injection' => [static fn() => QueryFunction::dateAdd('glpi_computers.date_mod', 1, 'DAY) --')];
         yield '__callStatic function name injection' => [static fn() => QueryFunction::{'SLEEP(5)--'}('glpi_computers.id')];
+        yield '__callStatic trailing newline' => [static fn() => QueryFunction::{"SUM\n"}('glpi_computers.id')];
+        yield 'cast internal newline injection' => [static fn() => QueryFunction::cast('glpi_computers.serial', "CHAR\n) FROM glpi_users --")];
+        yield 'convert internal newline injection' => [static fn() => QueryFunction::convert('glpi_computers.name', "utf8mb4\n) OR 1=1 --")];
     }
 
     #[DataProvider('invalidLiteralArgumentsProvider')]
     public function testInvalidLiteralArgumentsRejected(callable $factory): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $factory();
     }
 

@@ -33,12 +33,14 @@
  * ---------------------------------------------------------------------
  */
 
+use Glpi\DBAL\AbstractQuery;
 use Glpi\DBAL\Parts\BasePart;
 use Glpi\DBAL\Parts\Delete;
 use Glpi\DBAL\Parts\Insert;
 use Glpi\DBAL\Parts\Update;
 use Glpi\DBAL\QueryElementInterface;
 use Glpi\DBAL\QueryExpression;
+use Glpi\DBAL\QueryIdentifier;
 use Glpi\DBAL\QueryParam;
 use Glpi\DBAL\QuerySubQuery;
 use Glpi\DBAL\QueryUnion;
@@ -1259,27 +1261,75 @@ class DBmysql
         }
 
         // do not quote or split a single already-quoted identifier (including `` `foo.bar` `` or `` `has as inside` ``)
-        if (preg_match('/^`(?:[^`]|``)+`$/', $name) === 1) {
+        if (preg_match('/^`(?:[^`]|``)+`\z/', $name) === 1) {
             return $name;
         }
 
         // preserve dotted sequence of already-quoted chunks (e.g. `` `my.table`.`has as inside` `` or `` `table`.* ``)
-        if (preg_match('/^(?:`(?:[^`]|``)+`|\*)(?:\.(?:`(?:[^`]|``)+`|\*))+$/', $name) === 1) {
+        if (preg_match('/^(?:`(?:[^`]|``)+`|\*)(?:\.(?:`(?:[^`]|``)+`|\*))+\z/', $name) === 1) {
             return $name;
         }
 
-        // handle aliases (separator must be whitespace or backtick, never literal `|`)
+        // handle aliases (separator must be whitespace or backtick, never literal `|`, and alias cannot end mid-backticks)
         $name_matches = [];
-        if (preg_match('/^(?<name>.+[\s`])AS(?<alias>[\s`].+)$/i', $name, $name_matches) === 1) {
+        if (preg_match('/^(?<name>.+[\s`])AS(?<alias>\s*`(?:[^`]|``)+`|\s+[^`]+)\z/i', $name, $name_matches) === 1) {
             $name = rtrim($name_matches['name']);
             $alias = ltrim($name_matches['alias']);
             return self::quoteName($name) . ' AS ' . self::quoteName($alias);
         }
 
-        // handle names with multiple unquoted chunks (e.g. db.table.field or table.field)
-        if (strpos($name, '.')) {
-            $names = explode('.', $name);
-            return implode('.', array_map([self::class, 'quoteName'], $names));
+        // handle dotted names with mixed quoted/unquoted chunks (e.g. `my.table`.field or table.`my.field`)
+        if (str_contains($name, '.')) {
+            $chunks = [];
+            $i = 0;
+            $len = strlen($name);
+            while ($i < $len) {
+                $quoted_end = null;
+                if ($name[$i] === '`') {
+                    $j = $i + 1;
+                    while ($j < $len) {
+                        if ($name[$j] === '`') {
+                            if ($j + 1 < $len && $name[$j + 1] === '`') {
+                                $j += 2;
+                                continue;
+                            }
+                            if ($j > $i + 1 && ($j + 1 === $len || $name[$j + 1] === '.')) {
+                                $quoted_end = $j;
+                            }
+                            break;
+                        }
+                        $j++;
+                    }
+                }
+
+                if ($quoted_end !== null) {
+                    $chunks[] = substr($name, $i, $quoted_end - $i + 1);
+                    if ($quoted_end + 1 === $len) {
+                        break;
+                    }
+                    $i = $quoted_end + 2;
+                    if ($i === $len) {
+                        $chunks[] = '';
+                        break;
+                    }
+                } else {
+                    $dot_pos = strpos($name, '.', $i);
+                    if ($dot_pos === false) {
+                        $chunks[] = substr($name, $i);
+                        break;
+                    }
+                    $chunks[] = substr($name, $i, $dot_pos - $i);
+                    $i = $dot_pos + 1;
+                    if ($i === $len) {
+                        $chunks[] = '';
+                        break;
+                    }
+                }
+            }
+
+            if (count($chunks) > 1 && !in_array('', $chunks, true)) {
+                return implode('.', array_map([self::class, 'quoteName'], $chunks));
+            }
         }
 
         // escape backticks by doubling them
@@ -1550,9 +1600,14 @@ class DBmysql
                 && !in_array($key, ['OR', 'AND', 'NOT', 'FKEY', 'ON', 'RAW'], true)
             ) {
                 $first_where_column ??= $key;
-                if (!is_array($val)) {
-                    $where_defaults[$key] = $val;
-                } elseif (count($val) === 2 && ($val[0] ?? null) === '=' && !is_array($val[1] ?? null)) {
+                if (!is_array($val) && !($val instanceof AbstractQuery)) {
+                    $where_defaults[$key] = (is_string($val) && strtolower($val) === 'null') ? null : $val;
+                } elseif (
+                    count($val) === 2
+                    && ($val[0] ?? null) === '='
+                    && !is_array($val[1] ?? null)
+                    && !($val[1] instanceof AbstractQuery)
+                ) {
                     $where_defaults[$key] = $val[1];
                 }
             }
@@ -1564,12 +1619,13 @@ class DBmysql
         } elseif ($req->count() == 1 || !$onlyone) {
             $update_data = $params !== [] ? $params : $insert_data;
             if ($update_data === []) {
-                $noop_col = $first_where_column ?? array_key_first($this->listFields($table));
+                $fields = $this->listFields($table);
+                $noop_col = $first_where_column ?? (is_array($fields) ? array_key_first($fields) : null);
                 if (is_string($noop_col) && $noop_col !== '') {
-                    $update_data = [$noop_col => new \Glpi\DBAL\QueryIdentifier($noop_col)];
+                    $update_data = [$noop_col => new QueryIdentifier($noop_col)];
                 }
             }
-            return $this->buildUpdate($table, $update_data, $where);
+            return $this->buildUpdate($table, $update_data, ['WHERE' => $where]);
         } else {
             throw new RuntimeException('Update would change too many rows!');
         }
