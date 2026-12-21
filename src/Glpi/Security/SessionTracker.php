@@ -51,6 +51,7 @@ use Glpi\Toolbox\IPUtilities;
 use JsonException;
 use Log;
 use RuntimeException;
+use Safe\Exceptions\FilesystemException;
 use Safe\Exceptions\NetworkException;
 use Session;
 use Throwable;
@@ -74,6 +75,11 @@ final class SessionTracker
     public const REVOKE_REASON_USER = 'user';
     public const REVOKE_REASON_ADMIN = 'admin';
     public const REVOKE_REASON_EXPIRED = 'expired';
+
+    /**
+     * Minimum interval in seconds between consecutive `last_activity_at` DB updates for the same login session UID.
+     */
+    private const ACTIVITY_SYNC_INTERVAL = 15;
 
     private const AGENT_BROWSER_ICONS = [
         'chrome' => 'ti ti-brand-chrome',
@@ -216,16 +222,36 @@ final class SessionTracker
     {
         global $DB;
 
+        $login_session_uid = Session::getLoginSessionUID();
         if (
             $DB->isReplica()
             || session_status() !== PHP_SESSION_ACTIVE
-            || Session::getLoginSessionUID() === null
+            || $login_session_uid === null
+        ) {
+            return;
+        }
+
+        $now = time();
+        $last_sync = $_SESSION['glpi_last_activity_sync'] ?? null;
+        if (
+            is_array($last_sync)
+            && ($last_sync['uid'] ?? null) === $login_session_uid
+            && is_int($last_sync['ts'] ?? null)
+            && abs($now - $last_sync['ts']) < self::ACTIVITY_SYNC_INTERVAL
         ) {
             return;
         }
 
         try {
-            $DB->update('glpi_users_sessions', ['last_activity_at' => date('Y-m-d H:i:s')], ['login_session_uid' => Session::getLoginSessionUID()]);
+            $DB->update(
+                'glpi_users_sessions',
+                ['last_activity_at' => date('Y-m-d H:i:s', $now)],
+                ['login_session_uid' => $login_session_uid]
+            );
+            $_SESSION['glpi_last_activity_sync'] = [
+                'uid' => $login_session_uid,
+                'ts'  => $now,
+            ];
         } catch (RuntimeException $e) {
             // Tracking the session activity must never make the request fail.
             ErrorHandler::logCaughtException($e);
@@ -287,7 +313,11 @@ final class SessionTracker
         if (ini_get('session.save_handler') === 'files' && $session) {
             $session_file_path = session_save_path() . DIRECTORY_SEPARATOR . $session['session_file'];
             if (file_exists($session_file_path)) {
-                @unlink($session_file_path);
+                try {
+                    @unlink($session_file_path);
+                } catch (FilesystemException) {
+                    // Session file may have already been removed concurrently.
+                }
             }
         } elseif (ini_get('session.save_handler') === 'redis' && $session) {
             try {
@@ -468,14 +498,12 @@ final class SessionTracker
         }
 
         $it_active_sessions = $DB->request([
-            'SELECT' => ['users_id', 'login_session_uid'],
+            'SELECT' => ['users_id', 'login_session_uid', 'session_file'],
             'FROM' => 'glpi_users_sessions',
             'WHERE' => $where,
         ]);
 
-        foreach ($it_active_sessions as $session) {
-            self::revokeSession($session['login_session_uid'], self::REVOKE_REASON_ADMIN);
-        }
+        self::revokeSessionsBatch(iterator_to_array($it_active_sessions, false), self::REVOKE_REASON_ADMIN);
     }
 
     /**
@@ -489,15 +517,93 @@ final class SessionTracker
 
         $threshold_time = date('Y-m-d H:i:s', time() - $max_age_seconds);
         $it = $DB->request([
-            'SELECT' => ['login_session_uid'],
+            'SELECT' => ['users_id', 'login_session_uid', 'session_file'],
             'FROM' => 'glpi_users_sessions',
             'WHERE' => [
                 'last_activity_at' => ['<', $threshold_time],
             ],
         ]);
 
-        foreach ($it as $session) {
-            self::revokeSession($session['login_session_uid'], self::REVOKE_REASON_EXPIRED);
+        self::revokeSessionsBatch(iterator_to_array($it, false), self::REVOKE_REASON_EXPIRED);
+    }
+
+    /**
+     * Batch-revoke a list of pre-fetched session rows without N+1 SQL operations.
+     *
+     * @param list<array{users_id?: int|null, login_session_uid: string, session_file: string}> $sessions
+     * @param string $reason
+     * @phpstan-param self::REVOKE_REASON_* $reason
+     */
+    private static function revokeSessionsBatch(array $sessions, string $reason): void
+    {
+        global $CFG_GLPI, $DB;
+
+        if ($sessions === []) {
+            return;
+        }
+
+        if ($DB->isReplica() && $reason !== self::REVOKE_REASON_USER) {
+            $exception = new AccessDeniedHttpException();
+            $exception->setMessageToDisplay(__('Sessions cannot be revoked while the database is in read-only mode.'));
+            throw $exception;
+        }
+
+        if (!$DB->isReplica()) {
+            $all_uids = array_values(array_unique(array_column($sessions, 'login_session_uid')));
+            foreach (array_chunk($all_uids, 1000) as $uid_chunk) {
+                $DB->delete('glpi_users_sessions', ['login_session_uid' => $uid_chunk]);
+
+                if ($CFG_GLPI['login_history_retention_days'] <= 0) {
+                    $DB->delete('glpi_users_sessionhistories', ['login_session_uid' => $uid_chunk]);
+                } else {
+                    $DB->update('glpi_users_sessionhistories', [
+                        'logged_out_at'       => Session::getCurrentTime(),
+                        'logout_reason'       => $reason,
+                        'users_id_revoked_by' => $_SESSION['glpiID'] ?? null,
+                    ], [
+                        'login_session_uid' => $uid_chunk,
+                        'logged_out_at'     => null,
+                    ]);
+                }
+            }
+
+            if ($reason !== self::REVOKE_REASON_EXPIRED) {
+                $token_uids = [];
+                foreach ($sessions as $session) {
+                    if (!empty($session['users_id'])) {
+                        $token_uids[] = $session['login_session_uid'];
+                    }
+                }
+                foreach (array_chunk(array_values(array_unique($token_uids)), 1000) as $token_uid_chunk) {
+                    $DB->delete('glpi_usertokens', ['token_uid' => $token_uid_chunk]);
+                }
+            }
+        }
+
+        $save_handler = ini_get('session.save_handler');
+        $save_path = $save_handler === 'files' ? session_save_path() : ($save_handler === 'redis' ? ini_get('session.save_path') : '');
+
+        foreach ($sessions as $session) {
+            if ($save_handler === 'files') {
+                $session_file_path = $save_path . DIRECTORY_SEPARATOR . $session['session_file'];
+                if (file_exists($session_file_path)) {
+                    try {
+                        @unlink($session_file_path);
+                    } catch (FilesystemException) {
+                        // Session file may have already been removed concurrently.
+                    }
+                }
+            } elseif ($save_handler === 'redis') {
+                try {
+                    self::deleteRedisSession($save_path, $session['session_file']);
+                } catch (Throwable $e) {
+                    ErrorHandler::logCaughtException($e);
+                }
+            }
+
+            if ($reason === self::REVOKE_REASON_ADMIN && !empty($session['users_id'])) {
+                Log::history($session['users_id'], User::class, [0, '', 'Session revoked'], User::class, Log::HISTORY_LOG_SIMPLE_MESSAGE);
+            }
         }
     }
 

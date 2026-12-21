@@ -1555,6 +1555,70 @@ class SessionTest extends DbTestCase
         \Session::checkValidSessionId();
     }
 
+    public function testCheckValidSessionIdSingleQueryAndImpersonate(): void
+    {
+        global $DB;
+
+        $this->login();
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+
+        try {
+            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $this->assertTrue(\Session::checkValidSessionId());
+            $queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before
+            );
+            $this->assertCount(1, $queries, 'checkValidSessionId() must validate active session and user profile in 1 SQL query');
+
+            // Empty glpiactive_entity array (with glpishowallentities disabled) must NEVER have its
+            // FALSE entity restriction dropped by numeric array key collision with EXISTS (...).
+            $saved_active_entity = $_SESSION['glpiactive_entity'];
+            $saved_show_all = $_SESSION['glpishowallentities'] ?? null;
+            $_SESSION['glpishowallentities'] = 0;
+            $_SESSION['glpiactive_entity'] = [];
+            try {
+                \Session::checkValidSessionId();
+                $this->fail('Empty glpiactive_entity array must throw SessionExpiredException');
+            } catch (SessionExpiredException) {
+                // Expected: getEntitiesRestrictCriteria(..., [], true) restricts to FALSE.
+            } finally {
+                $_SESSION['glpiactive_entity'] = $saved_active_entity;
+                if ($saved_show_all === null) {
+                    unset($_SESSION['glpishowallentities']);
+                } else {
+                    $_SESSION['glpishowallentities'] = $saved_show_all;
+                }
+            }
+
+            // Impersonate another user: Session::init() rotates login_session_uid for the impersonated user.
+            $tech_id = getItemByTypeName(\User::class, 'tech', true);
+            $this->assertTrue(\Session::startImpersonating($tech_id));
+            $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+
+            $before_imp = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $this->assertTrue(\Session::checkValidSessionId());
+            $imp_queries = array_slice(
+                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before_imp
+            );
+            $this->assertCount(1, $imp_queries, 'checkValidSessionId() must validate impersonated session in 1 SQL query');
+            $this->assertTrue(\Session::stopImpersonating());
+
+            // Revoking the underlying glpi_users_sessions row must still expire the session immediately.
+            $DB->delete('glpi_users_sessions', ['login_session_uid' => \Session::getLoginSessionUID()]);
+            $this->expectException(SessionExpiredException::class);
+            \Session::checkValidSessionId();
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
+
     public static function checkCentralAccessProvider(): iterable
     {
         yield [
