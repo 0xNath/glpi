@@ -41,6 +41,7 @@ use Glpi\DBAL\QuerySubQuery;
 use Glpi\Debug\Profile;
 use Glpi\Exception\Database\StatementException;
 use Glpi\Tests\GLPITestCase;
+use mysqli_result;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\LogLevel;
@@ -54,6 +55,165 @@ class DBTest extends GLPITestCase
         $instance = new \DB();
         $this->assertTrue($instance->tableExists('glpi_configs'));
         $this->assertFalse($instance->tableExists('fakeTable'));
+    }
+
+    public function testSchemaMetadataPersistsAcrossConnectionsAndInvalidatesOnClear(): void
+    {
+        global $GLPI_CACHE;
+
+        $make_counting_db = static fn() => new class extends \DB {
+            public int $list_tables_calls = 0;
+            public int $show_columns_calls = 0;
+
+            public function listTables($table = 'glpi\_%', array $where = [])
+            {
+                $this->list_tables_calls++;
+                return parent::listTables($table, $where);
+            }
+
+            public function doQuery($query): true|mysqli_result
+            {
+                if (is_string($query) && str_starts_with($query, 'SHOW COLUMNS FROM ')) {
+                    $this->show_columns_calls++;
+                }
+                return parent::doQuery($query);
+            }
+        };
+
+        // Connection 1 warms persistent schema cache in $GLPI_CACHE.
+        $db1 = $make_counting_db();
+        try {
+            $db1->clearSchemaCache();
+            $this->assertTrue($db1->tableExists('glpi_configs'));
+            $this->assertFalse($db1->tableExists('glpi_plugin_nonexistent_schema_cache'));
+            $fields1 = $db1->listFields('glpi_configs');
+            $this->assertArrayHasKey('value', $fields1);
+            $this->assertSame(1, $db1->list_tables_calls);
+            $this->assertSame(1, $db1->show_columns_calls);
+
+            // tableExists(..., false) as the FIRST call on a fresh connection must NOT wipe out
+            // the 400-table map in $GLPI_CACHE for itself or subsequent connections.
+            $db_first_uncached = $make_counting_db();
+            try {
+                $this->assertTrue($db_first_uncached->tableExists('glpi_configs', false));
+                $this->assertSame(1, $db_first_uncached->list_tables_calls);
+                $this->assertTrue($db_first_uncached->tableExists('glpi_users'));
+                $this->assertSame(1, $db_first_uncached->list_tables_calls, 'Warm persistent table map must survive initial uncached tableExists()');
+            } finally {
+                $db_first_uncached->close();
+            }
+
+            // Fresh in-memory tableExists(..., false) entry must take precedence over stale $GLPI_CACHE hydration.
+            $tables_key = $this->callPrivateMethod($db1, 'getPersistentTablesCacheKey', $GLPI_CACHE);
+            $orig_cached_tables = $GLPI_CACHE->get($tables_key);
+            $this->assertIsArray($orig_cached_tables);
+            $stale_cached_tables = $orig_cached_tables;
+            $stale_cached_tables['tables']['glpi_configs'] = false;
+            $GLPI_CACHE->set($tables_key, $stale_cached_tables, 86400);
+            $db_precedence = $make_counting_db();
+            try {
+                $this->assertTrue($db_precedence->tableExists('glpi_configs', false));
+                $this->assertSame(1, $db_precedence->list_tables_calls);
+                $this->assertTrue($db_precedence->tableExists('glpi_users'));
+                $this->assertSame(1, $db_precedence->list_tables_calls);
+                $this->assertTrue(
+                    $db_precedence->tableExists('glpi_configs'),
+                    'Fresh in-memory tableExists(..., false) result must not be overwritten by stale $GLPI_CACHE hydration'
+                );
+            } finally {
+                $db_precedence->close();
+                $GLPI_CACHE->set($tables_key, $orig_cached_tables, 86400);
+            }
+
+            // Connection 2 (simulating a new HTTP request) must hit $GLPI_CACHE with 0 SQL queries.
+            $db2 = $make_counting_db();
+            try {
+                $this->assertTrue($db2->tableExists('glpi_configs'));
+                $this->assertFalse($db2->tableExists('glpi_plugin_nonexistent_schema_cache'));
+                $this->assertSame($fields1, $db2->listFields('glpi_configs'));
+                $this->assertTrue($db2->fieldExists('glpi_configs', 'context'));
+                $this->assertSame(0, $db2->list_tables_calls, 'tableExists() must hit persistent schema cache on new connection');
+                $this->assertSame(0, $db2->show_columns_calls, 'listFields() must hit persistent schema cache on new connection');
+
+                // Explicit $usecache = false must bypass persistent cache.
+                $this->assertTrue($db2->tableExists('glpi_configs', false));
+                $this->assertArrayHasKey('name', $db2->listFields('glpi_configs', false));
+                $this->assertSame(1, $db2->list_tables_calls);
+                $this->assertSame(1, $db2->show_columns_calls);
+
+                // If generation key is evicted from $GLPI_CACHE mid-request (e.g. $GLPI_CACHE->clear()),
+                // a subsequent cold-miss write must self-heal the generation token in $GLPI_CACHE.
+                $gen_key = $this->callPrivateMethod($db2, 'getSchemaGenerationCacheKey');
+                $GLPI_CACHE->delete($gen_key);
+                $this->assertArrayHasKey('name', $db2->listFields('glpi_users'));
+                $healed_gen = $GLPI_CACHE->get($gen_key);
+                $this->assertIsString($healed_gen);
+                $this->assertMatchesRegularExpression('/^[a-f0-9]{16}\z/', $healed_gen);
+
+                // Malformed generation token in $GLPI_CACHE must be rejected and replaced cleanly.
+                $GLPI_CACHE->set($gen_key, 'corrupted:gen/token');
+                $db_corrupt_gen = $make_counting_db();
+                try {
+                    $this->assertTrue($db_corrupt_gen->tableExists('glpi_configs'));
+                    $this->assertArrayHasKey('value', $db_corrupt_gen->listFields('glpi_configs'));
+                    $replaced_gen = $GLPI_CACHE->get($gen_key);
+                    $this->assertIsString($replaced_gen);
+                    $this->assertMatchesRegularExpression('/^[a-f0-9]{16}\z/', $replaced_gen);
+                } finally {
+                    $db_corrupt_gen->close();
+                }
+
+                // disableTableCaching() must bypass persistent cache, and clearSchemaCache() on that
+                // cache-disabled connection (Plugin::install(), UpdateCommand, InstallController) MUST
+                // still invalidate $GLPI_CACHE for subsequent cached connections.
+                $db_nocache = $make_counting_db();
+                try {
+                    $db_nocache->disableTableCaching();
+                    $this->assertTrue($db_nocache->tableExists('glpi_configs'));
+                    $this->assertArrayHasKey('id', $db_nocache->listFields('glpi_configs'));
+                    $this->assertSame(1, $db_nocache->list_tables_calls);
+                    $this->assertSame(1, $db_nocache->show_columns_calls);
+                    $db_nocache->clearSchemaCache();
+                } finally {
+                    $db_nocache->close();
+                }
+
+                $db_after_nocache_clear = $make_counting_db();
+                try {
+                    $this->assertTrue($db_after_nocache_clear->tableExists('glpi_configs'));
+                    $this->assertArrayHasKey('value', $db_after_nocache_clear->listFields('glpi_configs'));
+                    $this->assertSame(1, $db_after_nocache_clear->list_tables_calls, 'clearSchemaCache() under disableTableCaching() must invalidate $GLPI_CACHE');
+                    $this->assertSame(1, $db_after_nocache_clear->show_columns_calls, 'clearSchemaCache() under disableTableCaching() must invalidate cached fields');
+                } finally {
+                    $db_after_nocache_clear->close();
+                }
+
+                // Different dbhost must not collide with another host's schema cache key.
+                $db_other_host = clone $db2;
+                $db_other_host->dbhost = 'db-other.internal';
+                $this->assertNotSame(
+                    $this->callPrivateMethod($db2, 'getSchemaGenerationCacheKey'),
+                    $this->callPrivateMethod($db_other_host, 'getSchemaGenerationCacheKey'),
+                    'Persistent schema cache keys must be isolated by dbhost'
+                );
+
+                // clearSchemaCache() must invalidate persistent cache for subsequent connections.
+                $db1->clearSchemaCache();
+                $db3 = $make_counting_db();
+                try {
+                    $this->assertTrue($db3->tableExists('glpi_configs'));
+                    $this->assertArrayHasKey('value', $db3->listFields('glpi_configs'));
+                    $this->assertSame(1, $db3->list_tables_calls);
+                    $this->assertSame(1, $db3->show_columns_calls);
+                } finally {
+                    $db3->close();
+                }
+            } finally {
+                $db2->close();
+            }
+        } finally {
+            $db1->close();
+        }
     }
 
     public function testSslConnectionIsNeverPlaintext()

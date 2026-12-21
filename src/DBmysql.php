@@ -47,6 +47,7 @@ use Glpi\Exception\Database\QueryException;
 use Glpi\Exception\Database\StatementException;
 use Glpi\System\Requirement\DbTimezones;
 use Glpi\Toolbox\SanitizedStringsDecoder;
+use Psr\SimpleCache\CacheInterface;
 use Safe\DateTime;
 
 use function Safe\filesize;
@@ -62,6 +63,8 @@ use function Safe\preg_split;
  **/
 class DBmysql
 {
+    private const SCHEMA_CACHE_TTL = 86400;
+
     /**
      * Database Host - string or Array of string (round-robin)
      *
@@ -247,6 +250,26 @@ class DBmysql
      */
     private array $field_cache = [];
 
+    /**
+     * Process-wide schema cache epoch incremented on `clearSchemaCache()`.
+     */
+    private static int $process_schema_epoch = 0;
+
+    /**
+     * Last observed `self::$process_schema_epoch` for this connection instance.
+     */
+    private int $instance_schema_epoch = 0;
+
+    /**
+     * Indicates whether the persistent table map from `$GLPI_CACHE` has been hydrated into `$this->table_cache`.
+     */
+    private bool $persistent_table_cache_loaded = false;
+
+    /**
+     * Memoized persistent schema cache generation token for this connection instance.
+     */
+    private ?string $cached_schema_generation = null;
+
     private int $transaction_level = 0;
 
     /**
@@ -290,6 +313,11 @@ class DBmysql
     public function connect($choice = null)
     {
         $this->connected = false;
+        $this->table_cache = [];
+        $this->all_glpi_tables_cached = false;
+        $this->field_cache = [];
+        $this->persistent_table_cache_loaded = false;
+        $this->cached_schema_generation = null;
 
         // Do not trigger errors nor throw exceptions at PHP level
         // as we already extract error and log while fetching result.
@@ -883,16 +911,38 @@ class DBmysql
      */
     public function listFields($table, $usecache = true)
     {
+        $this->syncProcessSchemaEpoch();
 
-        if (!$this->cache_disabled && $usecache && isset($this->field_cache[$table])) {
-            return $this->field_cache[$table];
+        if (!$this->cache_disabled && $usecache) {
+            if (isset($this->field_cache[$table])) {
+                return $this->field_cache[$table];
+            }
+
+            $cache = $this->getPersistentSchemaCache();
+            if ($cache !== null) {
+                $fields_key = $this->getPersistentFieldsCacheKey((string) $table, $cache);
+                $cached_fields = $cache->get($fields_key);
+                if (is_array($cached_fields)) {
+                    $this->field_cache[$table] = $cached_fields;
+                    return $cached_fields;
+                }
+            }
         }
+
         /** @var mysqli_result $result */
         $result = $this->doQuery(sprintf("SHOW COLUMNS FROM %s", self::quoteName($table)));
         if ($this->numrows($result) > 0) {
             $this->field_cache[$table] = [];
             while ($data = $this->fetchAssoc($result)) {
                 $this->field_cache[$table][$data["Field"]] = $data;
+            }
+            if (!$this->cache_disabled && ($cache = $this->getPersistentSchemaCache()) !== null) {
+                $this->cached_schema_generation = null;
+                $cache->set(
+                    $this->getPersistentFieldsCacheKey((string) $table, $cache),
+                    $this->field_cache[$table],
+                    self::SCHEMA_CACHE_TTL,
+                );
             }
             return $this->field_cache[$table];
         }
@@ -978,6 +1028,7 @@ class DBmysql
      */
     public function close()
     {
+        $this->cached_schema_generation = null;
         if ($this->connected && isset($this->dbh)) {
             return $this->dbh->close();
         }
@@ -1157,12 +1208,32 @@ class DBmysql
      **/
     public function tableExists($tablename, $usecache = true)
     {
+        $this->syncProcessSchemaEpoch();
+
         if (!$this->cache_disabled && $usecache) {
             if (array_key_exists($tablename, $this->table_cache)) {
                 return $this->table_cache[$tablename];
             }
             if ($this->all_glpi_tables_cached && str_starts_with($tablename, 'glpi_')) {
                 return false;
+            }
+
+            if (!$this->persistent_table_cache_loaded && ($cache = $this->getPersistentSchemaCache()) !== null) {
+                $cached_tables = $cache->get($this->getPersistentTablesCacheKey($cache));
+                $this->persistent_table_cache_loaded = true;
+                if (is_array($cached_tables)) {
+                    if (is_array($cached_tables['tables'] ?? null)) {
+                        $this->table_cache = $this->table_cache + $cached_tables['tables'];
+                    }
+                    $this->all_glpi_tables_cached = $this->all_glpi_tables_cached || (bool) ($cached_tables['all_glpi'] ?? false);
+
+                    if (array_key_exists($tablename, $this->table_cache)) {
+                        return $this->table_cache[$tablename];
+                    }
+                    if ($this->all_glpi_tables_cached && str_starts_with($tablename, 'glpi_')) {
+                        return false;
+                    }
+                }
             }
         }
 
@@ -1192,6 +1263,19 @@ class DBmysql
                 $this->all_glpi_tables_cached = true;
             } else {
                 $this->table_cache[$tablename] = $exists;
+            }
+
+            if (($usecache || $this->persistent_table_cache_loaded) && ($cache = $this->getPersistentSchemaCache()) !== null) {
+                $this->persistent_table_cache_loaded = true;
+                $this->cached_schema_generation = null;
+                $cache->set(
+                    $this->getPersistentTablesCacheKey($cache),
+                    [
+                        'all_glpi' => $this->all_glpi_tables_cached,
+                        'tables'   => $this->table_cache,
+                    ],
+                    self::SCHEMA_CACHE_TTL,
+                );
             }
         }
 
@@ -1906,9 +1990,99 @@ class DBmysql
      */
     public function clearSchemaCache()
     {
+        global $GLPI_CACHE;
+
+        self::$process_schema_epoch++;
+        $this->instance_schema_epoch = self::$process_schema_epoch;
         $this->table_cache = [];
         $this->all_glpi_tables_cached = false;
         $this->field_cache = [];
+        $this->persistent_table_cache_loaded = false;
+        $this->cached_schema_generation = null;
+
+        if ($this->dbdefault !== '' && $GLPI_CACHE instanceof CacheInterface) {
+            $GLPI_CACHE->delete($this->getSchemaGenerationCacheKey());
+
+            if (DBConnection::isDBReplicaActive()) {
+                include_once(GLPI_CONFIG_DIR . '/' . DBConnection::DBREPLICA_FILE);
+                if (class_exists(DBReplica::class, false)) {
+                    $replica = (new ReflectionClass(DBReplica::class))->newInstanceWithoutConstructor();
+                    if ($replica->dbdefault !== '') {
+                        $test_token = getenv('TEST_TOKEN');
+                        if ($test_token !== false && $test_token !== '' && $test_token > 1) {
+                            $replica->dbdefault = $replica->dbdefault . '_' . $test_token;
+                        }
+                        $GLPI_CACHE->delete($replica->getSchemaGenerationCacheKey());
+                    }
+                }
+            }
+        }
+    }
+
+    private function syncProcessSchemaEpoch(): void
+    {
+        if ($this->instance_schema_epoch !== self::$process_schema_epoch) {
+            $this->instance_schema_epoch = self::$process_schema_epoch;
+            $this->table_cache = [];
+            $this->all_glpi_tables_cached = false;
+            $this->field_cache = [];
+            $this->persistent_table_cache_loaded = false;
+            $this->cached_schema_generation = null;
+        }
+    }
+
+    private function getPersistentSchemaCache(): ?CacheInterface
+    {
+        global $GLPI_CACHE;
+
+        if ($this->cache_disabled || $this->dbdefault === '' || !($GLPI_CACHE instanceof CacheInterface)) {
+            return null;
+        }
+
+        return $GLPI_CACHE;
+    }
+
+    private function getPersistentSchemaScopeHash(): string
+    {
+        $host_scope = is_array($this->dbhost)
+            ? implode(',', array_map('strval', $this->dbhost))
+            : (string) $this->dbhost;
+
+        return md5($host_scope . '|' . $this->dbdefault . '|' . GLPI_SCHEMA_VERSION);
+    }
+
+    private function getSchemaGenerationCacheKey(): string
+    {
+        return 'db_schema_gen_' . $this->getPersistentSchemaScopeHash();
+    }
+
+    private function getSchemaCacheGeneration(CacheInterface $cache): string
+    {
+        if ($this->cached_schema_generation !== null) {
+            return $this->cached_schema_generation;
+        }
+
+        $gen_key = $this->getSchemaGenerationCacheKey();
+        $gen = $cache->get($gen_key);
+        if (!is_string($gen) || preg_match('/^[a-f0-9]{16}\z/', $gen) !== 1) {
+            $gen = bin2hex(random_bytes(8));
+            $cache->set($gen_key, $gen);
+        }
+
+        $this->cached_schema_generation = $gen;
+        return $gen;
+    }
+
+    private function getPersistentTablesCacheKey(CacheInterface $cache): string
+    {
+        $scope = $this->getPersistentSchemaScopeHash();
+        return 'db_tables_' . $scope . '_' . $this->getSchemaCacheGeneration($cache);
+    }
+
+    private function getPersistentFieldsCacheKey(string $table, CacheInterface $cache): string
+    {
+        $scope = $this->getPersistentSchemaScopeHash();
+        return 'db_fields_' . $scope . '_' . $this->getSchemaCacheGeneration($cache) . '_' . md5($table);
     }
 
     /**
@@ -2430,12 +2604,13 @@ class DBmysql
             return $values;
         }
 
+        $decoder = null;
         foreach ($values as $key => $value) {
             if (!is_string($value)) {
                 continue;
             }
 
-            $decoder = new SanitizedStringsDecoder();
+            $decoder ??= new SanitizedStringsDecoder();
 
             if ($key === 'completename') {
                 $value = $decoder->decodeHtmlSpecialCharsInCompletename($value);
