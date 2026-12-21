@@ -232,9 +232,9 @@ class DBmysql
     private array $statement_pool = [];
 
     /**
-     * Shared `mysqli` handle owner count across cloned `DBmysql` instances.
+     * Live `DBmysql` instances sharing each `mysqli` handle across clones.
      *
-     * @var ?WeakMap<mysqli, int>
+     * @var ?WeakMap<mysqli, WeakMap<DBmysql, true>>
      */
     private static ?WeakMap $dbh_owners = null;
 
@@ -308,9 +308,8 @@ class DBmysql
             $this->statement_profile_queries = clone $this->statement_profile_queries;
         }
         unset($this->iterator);
-        if ($this->connected && isset($this->dbh)) {
-            self::$dbh_owners ??= new WeakMap();
-            self::$dbh_owners[$this->dbh] = (self::$dbh_owners[$this->dbh] ?? 1) + 1;
+        if ($this->connected) {
+            $this->registerDbhOwner();
         }
     }
 
@@ -325,8 +324,8 @@ class DBmysql
     public function connect($choice = null)
     {
         $this->flushStatementPool();
-        if ($this->connected && isset($this->dbh) && self::$dbh_owners !== null && (self::$dbh_owners[$this->dbh] ?? 0) > 1) {
-            self::$dbh_owners[$this->dbh]--;
+        if ($this->connected && isset($this->dbh) && self::$dbh_owners !== null && isset(self::$dbh_owners[$this->dbh])) {
+            unset(self::$dbh_owners[$this->dbh][$this]);
         }
         $this->connected = false;
         $this->last_errno = null;
@@ -384,8 +383,7 @@ class DBmysql
             $this->dbh->query("SET SESSION sql_mode = (SELECT REPLACE(@@sql_mode, 'ONLY_FULL_GROUP_BY', ''))");
 
             $this->connected = true;
-            self::$dbh_owners ??= new WeakMap();
-            self::$dbh_owners[$this->dbh] = 1;
+            $this->registerDbhOwner();
 
             $this->setTimezone(date_default_timezone_get());
         }
@@ -1036,12 +1034,12 @@ class DBmysql
         $this->last_error = null;
         if ($this->connected && isset($this->dbh)) {
             $this->connected = false;
-            $owners = self::$dbh_owners[$this->dbh] ?? 1;
-            if ($owners > 1) {
-                self::$dbh_owners[$this->dbh] = $owners - 1;
-                return true;
-            }
-            if (self::$dbh_owners !== null) {
+            if (self::$dbh_owners !== null && isset(self::$dbh_owners[$this->dbh])) {
+                $owners = self::$dbh_owners[$this->dbh];
+                unset($owners[$this]);
+                if (count($owners) > 0) {
+                    return true;
+                }
                 unset(self::$dbh_owners[$this->dbh]);
             }
             return $this->dbh->close();
@@ -2406,11 +2404,9 @@ class DBmysql
 
         if (count($this->statement_pool) >= self::MAX_POOLED_STATEMENTS) {
             $oldest_key = array_key_first($this->statement_pool);
-            if ($oldest_key !== null) {
-                $evicted = $this->statement_pool[$oldest_key];
-                unset($this->statement_pool[$oldest_key]);
-                @$evicted->close();
-            }
+            $evicted = $this->statement_pool[$oldest_key];
+            unset($this->statement_pool[$oldest_key]);
+            @$evicted->close();
         }
 
         $this->statement_pool[$query] = $stmt;
@@ -2422,6 +2418,20 @@ class DBmysql
             @$stmt->close();
         }
         $this->statement_pool = [];
+    }
+
+    private function registerDbhOwner(): void
+    {
+        if (!isset($this->dbh)) {
+            return;
+        }
+        self::$dbh_owners ??= new WeakMap();
+        if (!isset(self::$dbh_owners[$this->dbh])) {
+            /** @var WeakMap<DBmysql, true> $owners */
+            $owners = new WeakMap();
+            self::$dbh_owners[$this->dbh] = $owners;
+        }
+        self::$dbh_owners[$this->dbh][$this] = true;
     }
 
     /**

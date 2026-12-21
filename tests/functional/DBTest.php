@@ -34,6 +34,8 @@
 
 namespace tests\units;
 
+use DBmysql;
+use Error;
 use Glpi\DBAL\Parts\Select;
 use Glpi\DBAL\QueryExpression;
 use Glpi\DBAL\QueryParam;
@@ -41,8 +43,8 @@ use Glpi\DBAL\QuerySubQuery;
 use Glpi\Debug\Profile;
 use Glpi\Exception\Database\StatementException;
 use Glpi\Tests\GLPITestCase;
-use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use mysqli_stmt;
+use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\LogLevel;
 use Stringable;
@@ -602,7 +604,7 @@ class DBTest extends GLPITestCase
     {
         $db = new \DB();
         try {
-            $read_prepares = static function (\DB $conn): int {
+            $read_prepares = static function (DBmysql $conn): int {
                 $res = $conn->doQuery("SHOW SESSION STATUS LIKE 'Com_stmt_prepare'");
                 $row = $res->fetch_assoc();
                 return (int) ($row['Value'] ?? 0);
@@ -753,6 +755,21 @@ class DBTest extends GLPITestCase
             $after_clone_rows = iterator_to_array($db->request($nested_criteria), false);
             $this->assertCount(2, $after_clone_rows);
             $this->assertSame(0, $read_prepares($db) - $before_clone, 'clone clearSchemaCache()/close() must not close original pooled statements');
+
+            // Garbage-collected unclosed clone must not leak the underlying mysqli connection when original closes.
+            $gc_db = new \DB();
+            $gc_dbh = (new \ReflectionProperty(DBmysql::class, 'dbh'))->getValue($gc_db);
+            (static function (DBmysql $source): void {
+                $transient_clone = clone $source;
+                $transient_clone->clearSchemaCache();
+            })($gc_db);
+            $this->assertTrue($gc_db->close());
+            try {
+                $gc_dbh->query('SELECT 1');
+                $this->fail('Underlying mysqli handle must be closed after GC of unclosed clone');
+            } catch (Error) {
+                // Expected: mysqli object is already closed.
+            }
 
             // Reused pooled statement failing with MySQL errno 1615 (ER_NEED_REPREPARE) must close and retry once with a fresh prepare().
             $reprepare_db = new class extends \DB {
