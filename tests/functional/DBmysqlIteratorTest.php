@@ -2012,4 +2012,138 @@ class DBmysqlIteratorTest extends DbTestCase
             'WHERE' => [new QueryExpression($criterion)],
         ]);
     }
+
+    public function testIteratorReuseOperatorsNullBetweenAndGroupByAlias(): void
+    {
+        global $DB;
+
+        // 1. Re-executing an iterator at position 0 must not return the stale row from the previous execution.
+        $reused = $DB->request([
+            'SELECT' => ['name'],
+            'FROM'   => 'glpi_configs',
+            'WHERE'  => ['context' => 'core', 'name' => 'version'],
+            'LIMIT'  => 1,
+        ]);
+        $this->assertSame('version', $reused->current()['name']);
+
+        $reused->execute([
+            'SELECT' => ['name'],
+            'FROM'   => 'glpi_configs',
+            'WHERE'  => ['context' => 'core', 'name' => 'language'],
+            'LIMIT'  => 1,
+        ]);
+        $this->assertSame('language', $reused->current()['name'], 'Re-executing iterator must fetch the new result row');
+
+        $reused->execute([
+            'SELECT' => ['name'],
+            'FROM'   => 'glpi_configs',
+            'WHERE'  => ['context' => 'core', 'name' => '__nonexistent_config_key__'],
+            'LIMIT'  => 1,
+        ]);
+        $this->assertNull($reused->current(), 'Re-executing iterator with 0 rows must clear stale current row');
+
+        // 2. NOT REGEXP (and legacy NOT REGEX) must be recognized as an operator instead of silently compiling into IN (...).
+        $it = $this->it->execute([
+            'FROM'  => 'foo',
+            'WHERE' => [
+                'name'    => ['NOT REGEXP', '^_test'],
+                'comment' => ['NOT REGEX', '^_legacy'],
+            ],
+        ]);
+        $this->assertSame('SELECT * FROM `foo` WHERE `name` NOT REGEXP ? AND `comment` NOT REGEXP ?', $it->getSql());
+        $this->assertSame(['^_test', '^_legacy'], $it->getValues());
+
+        // 3. BETWEEN and NOT BETWEEN with 2-element arrays (including QueryElementInterface) and raw QueryExpression.
+        $it = $this->it->execute([
+            'FROM'  => 'foo',
+            'WHERE' => [
+                'id'         => ['BETWEEN', [10, 20]],
+                'entities_id' => ['NOT BETWEEN', [100, 200]],
+            ],
+        ]);
+        $this->assertSame('SELECT * FROM `foo` WHERE `id` BETWEEN ? AND ? AND `entities_id` NOT BETWEEN ? AND ?', $it->getSql());
+        $this->assertSame([10, 20, 100, 200], $it->getValues());
+
+        $it_expr_between = $this->it->execute([
+            'FROM'  => 'foo',
+            'WHERE' => [
+                'id' => ['BETWEEN', new QueryExpression('1 AND 5')],
+            ],
+        ]);
+        $this->assertSame('SELECT * FROM `foo` WHERE `id` BETWEEN 1 AND 5', $it_expr_between->getSql());
+
+        // 4. ['=', null], ['!=', null], ['<>', null] must compile to IS NULL / IS NOT NULL instead of `= ?`,
+        //    whereas literal strings 'null' / 'NULL' under explicit = / != / <> operators MUST bind as parameters!
+        $it_null = $this->it->execute([
+            'FROM'  => 'foo',
+            'WHERE' => [
+                'a' => ['=', null],
+                'b' => ['!=', null],
+                'c' => ['<>', null],
+                'd' => ['=', 'null'],
+                'e' => ['!=', 'NULL'],
+            ],
+        ]);
+        $this->assertSame(
+            'SELECT * FROM `foo` WHERE `a` IS NULL AND `b` IS NOT NULL AND `c` IS NOT NULL AND `d` = ? AND `e` != ?',
+            $it_null->getSql()
+        );
+        $this->assertSame(['null', 'NULL'], $it_null->getValues());
+
+        // 5. LIMIT and OFFSET floats/scientific strings must be cast to int.
+        $it_lim = $this->it->execute([
+            'FROM'   => 'foo',
+            'LIMIT'  => '1e1',
+            'OFFSET' => 2.9,
+        ]);
+        $this->assertSame('SELECT * FROM `foo` LIMIT 10 OFFSET 2', $it_lim->getSql());
+
+        // 6. QueryIdentifier::withAlias(false) must omit alias, and GROUP BY must not mutate caller objects in place.
+        $ident = new \Glpi\DBAL\QueryIdentifier('foo.bar', 'bar_alias');
+        $expr  = new QueryExpression('COUNT(*)', 'cnt_alias');
+        $it_grp = $this->it->execute([
+            'SELECT'  => [$ident, $expr],
+            'FROM'    => 'foo',
+            'GROUPBY' => [$ident, $expr],
+        ]);
+        $this->assertSame(
+            'SELECT `foo`.`bar` AS `bar_alias`, COUNT(*) AS `cnt_alias` FROM `foo` GROUP BY `foo`.`bar`, COUNT(*)',
+            $it_grp->getSql()
+        );
+        $this->assertSame('`foo`.`bar` AS `bar_alias`', $ident->getValue());
+        $this->assertSame('COUNT(*) AS `cnt_alias`', $expr->getValue());
+
+        // 7. Uninitialized iterator count() must return 0, and reusing buildQuery() directly must clear getValues().
+        $fresh_it = new \DBmysqlIterator(null);
+        $this->assertSame(0, $fresh_it->count());
+        $fresh_it->buildQuery([
+            'FROM'  => 'foo',
+            'WHERE' => ['name' => 'first'],
+        ]);
+        $this->assertSame(['first'], $fresh_it->getValues());
+        $fresh_it->buildQuery([
+            'FROM'  => 'foo',
+            'WHERE' => ['id' => 42],
+        ]);
+        $this->assertSame([42], $fresh_it->getValues(), 'buildQuery() must reset getValues() across direct calls');
+
+        // 8. Non-simple COUNT aliases (dotted, containing AS, wildcard, newline, pre-quoted, or injection-like)
+        //    must always compile as a single quoted SQL identifier.
+        $count_cases = [
+            'simple_cnt'          => 'SELECT COUNT(*) AS simple_cnt FROM `foo`',
+            'a.b'                 => 'SELECT COUNT(*) AS `a.b` FROM `foo`',
+            'a AS b'              => 'SELECT COUNT(*) AS `a AS b` FROM `foo`',
+            '*'                   => 'SELECT COUNT(*) AS `*` FROM `foo`',
+            '`already`'           => 'SELECT COUNT(*) AS `already` FROM `foo`',
+            "cnt\n"              => "SELECT COUNT(*) AS `cnt\n` FROM `foo`",
+            '`cnt` FROM `foo` --' => 'SELECT COUNT(*) AS ```cnt`` FROM ``foo`` --` FROM `foo`',
+        ];
+        foreach ($count_cases as $alias => $expected_sql) {
+            $fresh_it->buildQuery([
+                'COUNT' => $alias,
+                'FROM'  => 'foo',
+            ]);
+            $this->assertSame($expected_sql, $fresh_it->getSql());
+        }
+    }
 }

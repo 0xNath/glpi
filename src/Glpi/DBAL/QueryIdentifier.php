@@ -64,7 +64,7 @@ final class QueryIdentifier implements QueryElementInterface, QueryAliasInterfac
     public function getValue(): string
     {
         $sql = DBmysql::quoteName($this->name);
-        if ($this->alias !== null) {
+        if ($this->with_alias && $this->alias !== null) {
             $sql .= ' AS ' . DBmysql::quoteName($this->alias);
         }
         return $sql;
