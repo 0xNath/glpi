@@ -2112,5 +2112,38 @@ class DBmysqlIteratorTest extends DbTestCase
         );
         $this->assertSame('`foo`.`bar` AS `bar_alias`', $ident->getValue());
         $this->assertSame('COUNT(*) AS `cnt_alias`', $expr->getValue());
+
+        // 7. Uninitialized iterator count() must return 0, and reusing buildQuery() directly must clear getValues().
+        $fresh_it = new \DBmysqlIterator(null);
+        $this->assertSame(0, $fresh_it->count());
+        $fresh_it->buildQuery([
+            'FROM'  => 'foo',
+            'WHERE' => ['name' => 'first'],
+        ]);
+        $this->assertSame(['first'], $fresh_it->getValues());
+        $fresh_it->buildQuery([
+            'FROM'  => 'foo',
+            'WHERE' => ['id' => 42],
+        ]);
+        $this->assertSame([42], $fresh_it->getValues(), 'buildQuery() must reset getValues() across direct calls');
+
+        // 8. Non-simple COUNT aliases (dotted, containing AS, wildcard, newline, pre-quoted, or injection-like)
+        //    must always compile as a single quoted SQL identifier.
+        $count_cases = [
+            'simple_cnt'          => 'SELECT COUNT(*) AS simple_cnt FROM `foo`',
+            'a.b'                 => 'SELECT COUNT(*) AS `a.b` FROM `foo`',
+            'a AS b'              => 'SELECT COUNT(*) AS `a AS b` FROM `foo`',
+            '*'                   => 'SELECT COUNT(*) AS `*` FROM `foo`',
+            '`already`'           => 'SELECT COUNT(*) AS `already` FROM `foo`',
+            "cnt\n"              => "SELECT COUNT(*) AS `cnt\n` FROM `foo`",
+            '`cnt` FROM `foo` --' => 'SELECT COUNT(*) AS ```cnt`` FROM ``foo`` --` FROM `foo`',
+        ];
+        foreach ($count_cases as $alias => $expected_sql) {
+            $fresh_it->buildQuery([
+                'COUNT' => $alias,
+                'FROM'  => 'foo',
+            ]);
+            $this->assertSame($expected_sql, $fresh_it->getSql());
+        }
     }
 }

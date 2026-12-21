@@ -62,7 +62,7 @@ class DBmysqlIterator implements SeekableIterator, Countable
     /**
      * Total number of rows.
      */
-    private int $count;
+    private int $count = 0;
 
     /**
      * Current row value.
@@ -175,6 +175,7 @@ class DBmysqlIterator implements SeekableIterator, Countable
             $this->conn->freeResult($this->res);
         }
         $this->sql = null;
+        $this->values = [];
         $this->res = false;
         $this->count = 0;
         $this->position = null;
@@ -276,9 +277,14 @@ class DBmysqlIterator implements SeekableIterator, Countable
                 }
                 $this->sql .= "*";
             }
-            $count_alias = preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', (string) $count) === 1
-                ? (string) $count
-                : DBmysql::quoteName((string) $count);
+            $s = (string) $count;
+            if (preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*\z/', $s) === 1) {
+                $count_alias = $s;
+            } elseif (preg_match('/^`(?:[^`]|``)+`\z/', $s) === 1) {
+                $count_alias = $s;
+            } else {
+                $count_alias = '`' . str_replace('`', '``', $s) . '`';
+            }
             $this->sql .= ") AS $count_alias";
             $first = false;
         }
@@ -379,7 +385,7 @@ class DBmysqlIterator implements SeekableIterator, Countable
     /**
      * Handle "GROUP BY" fields
      *
-     * @param array<int, string|QueryExpression> $fields
+     * @param array<int, string|QueryElementInterface> $fields
      *
      * @return array<int, string>
      */
