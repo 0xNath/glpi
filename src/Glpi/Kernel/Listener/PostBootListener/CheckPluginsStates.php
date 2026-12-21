@@ -75,7 +75,7 @@ final readonly class CheckPluginsStates implements EventSubscriberInterface
 
             (new Plugin())->checkStates();
         } catch (StatementException|QueryException $e) {
-            if ($e->getCode() !== 1146 && $DB->errno() !== 1146) {
+            if (($e->getCode() !== 1146 && $DB->errno() !== 1146) || $DB->tableExists(Plugin::getTable(), false)) {
                 throw $e;
             }
         } finally {

@@ -36,6 +36,7 @@ namespace tests\units;
 
 use Config;
 use Glpi\DBAL\QueryExpression;
+use Glpi\Exception\Database\StatementException;
 use Glpi\Plugin\Hooks;
 use Glpi\Tests\DbTestCase;
 use Log;
@@ -1109,16 +1110,33 @@ class ConfigTest extends DbTestCase
             $this->assertTrue(Config::loadLegacyConfiguration());
             $this->assertSame('A &#38; B &#38;#60;tag&#38;#62;', Config::getConfigurationValue('core', 'boot_unsanitize_probe'));
             // When glpi_configs is missing (StatementException code 1146 even if $DB->errno() was cleared to 0),
-            // loadLegacyConfiguration() must return false cleanly instead of throwing.
+            // loadLegacyConfiguration() must return false cleanly and restore $DB->mustUnsanitizeData().
             $DB = new class extends \DB {
+                public bool $plugins_table_exists = false;
+                public ?bool $last_table_exists_usecache = null;
+
                 public function __construct()
                 {
                     $this->connected = true;
                 }
 
+                public function tableExists($tablename, $usecache = true)
+                {
+                    $this->last_table_exists_usecache = (bool) $usecache;
+                    return $tablename === \Plugin::getTable() ? $this->plugins_table_exists : false;
+                }
+
+                public function updateOrInsert($table, $params, $where, $onlyone = true)
+                {
+                    if ($table === \Plugin::getTable() && $this->plugins_table_exists) {
+                        return true;
+                    }
+                    throw new StatementException("Table '$table' doesn't exist", 1146);
+                }
+
                 public function request($criteria)
                 {
-                    throw new \Glpi\Exception\Database\StatementException("Table 'glpi_configs' doesn't exist", 1146);
+                    throw new StatementException("Table 'glpi_plugin_broken_items' doesn't exist", 1146);
                 }
 
                 public function errno()
@@ -1126,7 +1144,31 @@ class ConfigTest extends DbTestCase
                     return 0;
                 }
             };
+            $DB->setMustUnsanitizeData(true);
             $this->assertFalse(Config::loadLegacyConfiguration());
+            $this->assertTrue($DB->mustUnsanitizeData(), 'Prior mustUnsanitizeData() flag must be restored on exception');
+
+            // Pre-install: errno 1146 when glpi_plugins itself does not exist is ignored by both listeners.
+            $DB->plugins_table_exists = false;
+            (new \Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates())->onPostBoot();
+            $this->assertFalse($DB->last_table_exists_usecache);
+            (new \Glpi\Kernel\Listener\PostBootListener\BootPlugins())->onPostBoot();
+
+            // Post-install: errno 1146 thrown for another table when glpi_plugins exists must be rethrown.
+            $DB->plugins_table_exists = true;
+            try {
+                (new \Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates())->onPostBoot();
+                $this->fail('CheckPluginsStates must rethrow errno 1146 when glpi_plugins exists');
+            } catch (StatementException $e) {
+                $this->assertSame(1146, $e->getCode());
+            }
+
+            try {
+                (new \Glpi\Kernel\Listener\PostBootListener\BootPlugins())->onPostBoot();
+                $this->fail('BootPlugins must rethrow errno 1146 when glpi_plugins exists');
+            } catch (StatementException $e) {
+                $this->assertSame(1146, $e->getCode());
+            }
         } finally {
             $DB = $original_db;
             $DB->delete('glpi_configs', ['context' => 'core', 'name' => 'boot_unsanitize_probe']);
@@ -1137,6 +1179,8 @@ class ConfigTest extends DbTestCase
             );
             unset($CFG_GLPI['boot_unsanitize_probe']);
             Config::loadLegacyConfiguration();
+            (new \Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates())->onPostBoot();
+            (new \Glpi\Kernel\Listener\PostBootListener\BootPlugins())->onPostBoot();
             $DB->setMustUnsanitizeData(false);
             Session::loadLanguage('en_GB', true);
             if ($prev_mode === null) {

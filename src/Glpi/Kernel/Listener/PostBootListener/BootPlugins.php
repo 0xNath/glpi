@@ -71,7 +71,7 @@ final readonly class BootPlugins implements EventSubscriberInterface
                 $plugin->bootPlugins();
             }
         } catch (StatementException|QueryException $e) {
-            if ($e->getCode() !== 1146 && $DB->errno() !== 1146) {
+            if (($e->getCode() !== 1146 && $DB->errno() !== 1146) || $DB->tableExists(Plugin::getTable(), false)) {
                 throw $e;
             }
         } finally {
