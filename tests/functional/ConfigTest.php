@@ -1040,6 +1040,25 @@ class ConfigTest extends DbTestCase
         $original_db = $DB;
         $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
         $_SESSION['glpi_use_mode'] = Session::DEBUG_MODE;
+        $plugin_ref = new \ReflectionClass(\Plugin::class);
+        $saved_plugin_statics = [];
+        foreach (
+            [
+                'plugins_booted',
+                'plugins_initialized',
+                'bootable_plugins_cache',
+                'states_dirty',
+                'booted_plugins',
+                'activated_plugins',
+                'autoloaded_plugins',
+                'loaded_plugins',
+                'loaded_translation_domains',
+            ] as $prop_name
+        ) {
+            if ($plugin_ref->hasProperty($prop_name)) {
+                $saved_plugin_statics[$prop_name] = $plugin_ref->getProperty($prop_name)->getValue();
+            }
+        }
 
         try {
             // Verify InitializeDbConnection::onPostBoot() only establishes the DB connection without
@@ -1180,7 +1199,9 @@ class ConfigTest extends DbTestCase
             unset($CFG_GLPI['boot_unsanitize_probe']);
             Config::loadLegacyConfiguration();
             (new \Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates())->onPostBoot();
-            (new \Glpi\Kernel\Listener\PostBootListener\BootPlugins())->onPostBoot();
+            foreach ($saved_plugin_statics as $prop_name => $prop_val) {
+                $plugin_ref->getProperty($prop_name)->setValue(null, $prop_val);
+            }
             $DB->setMustUnsanitizeData(false);
             Session::loadLanguage('en_GB', true);
             if ($prev_mode === null) {
