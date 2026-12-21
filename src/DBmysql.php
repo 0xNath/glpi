@@ -231,6 +231,13 @@ class DBmysql
      */
     private array $statement_pool = [];
 
+    /**
+     * Shared `mysqli` handle owner count across cloned `DBmysql` instances.
+     *
+     * @var ?WeakMap<mysqli, int>
+     */
+    private static ?WeakMap $dbh_owners = null;
+
     private DBmysqlIterator $iterator;
 
     /**
@@ -289,6 +296,24 @@ class DBmysql
         $this->connect($choice);
     }
 
+    public function __clone()
+    {
+        $this->statement_pool = [];
+        $this->last_errno = null;
+        $this->last_error = null;
+        if ($this->statement_queries !== null) {
+            $this->statement_queries = clone $this->statement_queries;
+        }
+        if ($this->statement_profile_queries !== null) {
+            $this->statement_profile_queries = clone $this->statement_profile_queries;
+        }
+        unset($this->iterator);
+        if ($this->connected && isset($this->dbh)) {
+            self::$dbh_owners ??= new WeakMap();
+            self::$dbh_owners[$this->dbh] = (self::$dbh_owners[$this->dbh] ?? 1) + 1;
+        }
+    }
+
     /**
      * Connect using current database settings
      * Use dbhost, dbuser, dbpassword and dbdefault
@@ -300,6 +325,9 @@ class DBmysql
     public function connect($choice = null)
     {
         $this->flushStatementPool();
+        if ($this->connected && isset($this->dbh) && self::$dbh_owners !== null && (self::$dbh_owners[$this->dbh] ?? 0) > 1) {
+            self::$dbh_owners[$this->dbh]--;
+        }
         $this->connected = false;
         $this->last_errno = null;
         $this->last_error = null;
@@ -356,6 +384,8 @@ class DBmysql
             $this->dbh->query("SET SESSION sql_mode = (SELECT REPLACE(@@sql_mode, 'ONLY_FULL_GROUP_BY', ''))");
 
             $this->connected = true;
+            self::$dbh_owners ??= new WeakMap();
+            self::$dbh_owners[$this->dbh] = 1;
 
             $this->setTimezone(date_default_timezone_get());
         }
@@ -1005,6 +1035,15 @@ class DBmysql
         $this->last_errno = null;
         $this->last_error = null;
         if ($this->connected && isset($this->dbh)) {
+            $this->connected = false;
+            $owners = self::$dbh_owners[$this->dbh] ?? 1;
+            if ($owners > 1) {
+                self::$dbh_owners[$this->dbh] = $owners - 1;
+                return true;
+            }
+            if (self::$dbh_owners !== null) {
+                unset(self::$dbh_owners[$this->dbh]);
+            }
             return $this->dbh->close();
         }
         return false;
@@ -1756,6 +1795,9 @@ class DBmysql
      */
     public function beginTransaction(): void
     {
+        $this->last_errno = null;
+        $this->last_error = null;
+
         if (!$this->isInTransaction()) {
             // No transaction underway, simply start a fresh one.
             $success = $this->dbh->begin_transaction();
@@ -1782,6 +1824,9 @@ class DBmysql
         if (!$this->isInTransaction()) {
             throw new RuntimeException("Not in a transaction.");
         }
+
+        $this->last_errno = null;
+        $this->last_error = null;
 
         if (!$this->isInNestedTransaction()) {
             // A simple transaction is underway, commit its data.
@@ -1819,6 +1864,9 @@ class DBmysql
         if (!$this->isInTransaction()) {
             throw new RuntimeException("Not in a transaction.");
         }
+
+        $this->last_errno = null;
+        $this->last_error = null;
 
         if (!$this->isInNestedTransaction()) {
             // A simple transaction is underway, roll it back.
@@ -1867,6 +1915,8 @@ class DBmysql
     {
         //setup timezone
         if ($this->use_timezones) {
+            $this->last_errno = null;
+            $this->last_error = null;
             date_default_timezone_set($timezone);
             $this->dbh->query(sprintf("SET SESSION time_zone = %s", $this->quote($timezone)));
             $_SESSION['glpi_currenttime'] = date("Y-m-d H:i:s");
@@ -2087,6 +2137,8 @@ class DBmysql
      */
     public function setConnectionCharset(): void
     {
+        $this->last_errno = null;
+        $this->last_error = null;
         DBConnection::setConnectionCharset($this->dbh, $this->use_utf8mb4);
     }
 
@@ -2133,7 +2185,7 @@ class DBmysql
         foreach (array_values($params) as $index => $param) {
             if (is_bool($param)) {
                 $normalized_params[] = (int) $param;
-            } elseif ($param instanceof \Stringable) {
+            } elseif ($param instanceof Stringable) {
                 $normalized_params[] = (string) $param;
             } elseif ($param === null || is_scalar($param)) {
                 $normalized_params[] = $param;
@@ -2288,15 +2340,31 @@ class DBmysql
      */
     public function executePreparedQuery(string $query, array $params, bool $track_affected_rows = false): mysqli_result|false
     {
-        $stmt = $this->checkoutPooledStatement($query);
+        $reused = false;
+        $stmt = $this->checkoutPooledStatement($query, $reused);
         try {
-            $this->executeStatement($stmt, $params);
+            try {
+                $this->executeStatement($stmt, $params);
+            } catch (StatementException $e) {
+                if (!$reused || ($e->getCode() !== 1615 && $this->last_errno !== 1615)) {
+                    throw $e;
+                }
+                if ($this->connected) {
+                    @$stmt->close();
+                }
+                $stmt = null;
+                $this->last_errno = null;
+                $this->last_error = null;
+                $stmt = $this->prepare($query);
+                $this->executeStatement($stmt, $params);
+            }
+
             if ($track_affected_rows) {
                 $this->affected_rows = (int) $stmt->affected_rows;
             }
             $res = $this->getStatementResult($stmt);
-        } catch (\Throwable $e) {
-            if ($this->connected) {
+        } catch (Throwable $e) {
+            if ($this->connected && $stmt !== null) {
                 $this->last_errno ??= ($stmt->errno ?: $this->dbh->errno) ?: null;
                 if ($this->last_error === null || $this->last_error === '') {
                     $err = $stmt->error !== '' ? $stmt->error : $this->dbh->error;
@@ -2311,14 +2379,16 @@ class DBmysql
         return $res;
     }
 
-    private function checkoutPooledStatement(string $query): mysqli_stmt
+    private function checkoutPooledStatement(string $query, bool &$reused = false): mysqli_stmt
     {
         if (!$this->cache_disabled && $this->connected && isset($this->statement_pool[$query])) {
             $stmt = $this->statement_pool[$query];
             unset($this->statement_pool[$query]);
+            $reused = true;
             return $stmt;
         }
 
+        $reused = false;
         return $this->prepare($query);
     }
 
