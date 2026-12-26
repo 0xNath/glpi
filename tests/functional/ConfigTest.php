@@ -37,6 +37,9 @@ namespace tests\units;
 use Config;
 use Glpi\DBAL\QueryExpression;
 use Glpi\Exception\Database\StatementException;
+use Glpi\Kernel\Listener\PostBootListener\BootPlugins;
+use Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates;
+use Glpi\Kernel\Listener\PostBootListener\InitializeDbConnection;
 use Glpi\Plugin\Hooks;
 use Glpi\Tests\DbTestCase;
 use Log;
@@ -1064,7 +1067,7 @@ class ConfigTest extends DbTestCase
             // Verify InitializeDbConnection::onPostBoot() only establishes the DB connection without
             // scanning information_schema.tables or querying glpi_configs.
             $before_boot = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
-            (new \Glpi\Kernel\Listener\PostBootListener\InitializeDbConnection())->onPostBoot();
+            (new InitializeDbConnection())->onPostBoot();
             $boot_db = $DB;
             $DB = $original_db;
             if ($boot_db !== $original_db && $boot_db instanceof \DBmysql) {
@@ -1094,8 +1097,8 @@ class ConfigTest extends DbTestCase
             $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
 
             $this->assertTrue(Config::loadLegacyConfiguration());
-            (new \Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates())->onPostBoot();
-            (new \Glpi\Kernel\Listener\PostBootListener\BootPlugins())->onPostBoot();
+            (new CheckPluginsStates())->onPostBoot();
+            (new BootPlugins())->onPostBoot();
 
             $queries = array_slice(
                 \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
@@ -1169,21 +1172,21 @@ class ConfigTest extends DbTestCase
 
             // Pre-install: errno 1146 when glpi_plugins itself does not exist is ignored by both listeners.
             $DB->plugins_table_exists = false;
-            (new \Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates())->onPostBoot();
+            (new CheckPluginsStates())->onPostBoot();
             $this->assertFalse($DB->last_table_exists_usecache);
-            (new \Glpi\Kernel\Listener\PostBootListener\BootPlugins())->onPostBoot();
+            (new BootPlugins())->onPostBoot();
 
             // Post-install: errno 1146 thrown for another table when glpi_plugins exists must be rethrown.
             $DB->plugins_table_exists = true;
             try {
-                (new \Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates())->onPostBoot();
+                (new CheckPluginsStates())->onPostBoot();
                 $this->fail('CheckPluginsStates must rethrow errno 1146 when glpi_plugins exists');
             } catch (StatementException $e) {
                 $this->assertSame(1146, $e->getCode());
             }
 
             try {
-                (new \Glpi\Kernel\Listener\PostBootListener\BootPlugins())->onPostBoot();
+                (new BootPlugins())->onPostBoot();
                 $this->fail('BootPlugins must rethrow errno 1146 when glpi_plugins exists');
             } catch (StatementException $e) {
                 $this->assertSame(1146, $e->getCode());
@@ -1198,7 +1201,7 @@ class ConfigTest extends DbTestCase
             );
             unset($CFG_GLPI['boot_unsanitize_probe']);
             Config::loadLegacyConfiguration();
-            (new \Glpi\Kernel\Listener\PostBootListener\CheckPluginsStates())->onPostBoot();
+            (new CheckPluginsStates())->onPostBoot();
             foreach ($saved_plugin_statics as $prop_name => $prop_val) {
                 $plugin_ref->getProperty($prop_name)->setValue(null, $prop_val);
             }
