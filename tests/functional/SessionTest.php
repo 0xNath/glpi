@@ -1593,7 +1593,7 @@ class SessionTest extends DbTestCase
             }
 
             // Impersonate another user: Session::init() rotates login_session_uid for the impersonated user.
-            $tech_id = getItemByTypeName(\User::class, 'tech', true);
+            $tech_id = getItemByTypeName(User::class, 'tech', true);
             $this->assertTrue(\Session::startImpersonating($tech_id));
             $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
 

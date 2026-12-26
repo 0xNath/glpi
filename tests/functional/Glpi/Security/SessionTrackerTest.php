@@ -36,6 +36,7 @@ namespace tests\units\Glpi\Security;
 
 use Auth;
 use Glpi\DBAL\QueryFunction;
+use Glpi\Debug\Profile;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Security\SessionTracker;
 use Glpi\Tests\DbTestCase;
@@ -520,12 +521,12 @@ class SessionTrackerTest extends DbTestCase
         $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
         $_SESSION['glpi_use_mode'] = Session::DEBUG_MODE;
         try {
-            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             SessionTracker::updateLastSessionActivity();
             SessionTracker::updateLastSessionActivity();
             SessionTracker::updateLastSessionActivity();
             $queries = array_slice(
-                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
                 $before
             );
             $activity_updates = array_filter(
@@ -536,10 +537,10 @@ class SessionTrackerTest extends DbTestCase
 
             // Expired throttle window (>= 15s) must write again.
             $_SESSION['glpi_last_activity_sync']['ts'] -= 16;
-            $before_expired = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_expired = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             SessionTracker::updateLastSessionActivity();
             $expired_queries = array_slice(
-                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
                 $before_expired
             );
             $this->assertCount(1, array_filter(
@@ -571,10 +572,10 @@ class SessionTrackerTest extends DbTestCase
                 ]);
             }
 
-            $before_revoke = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_revoke = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             SessionTracker::revokeSessionsByAge(3600);
             $revoke_queries = array_slice(
-                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
                 $before_revoke
             );
             $this->assertLessThanOrEqual(4, count($revoke_queries), 'revokeSessionsByAge() must batch SQL operations');
@@ -623,13 +624,21 @@ class SessionTrackerTest extends DbTestCase
                 ]);
             }
 
-            $before_admin_revoke = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_admin_revoke = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             SessionTracker::revokeAllSessionsExceptCurrent($tech_id);
-            $admin_revoke_queries = array_slice(
-                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
-                $before_admin_revoke
+            $admin_revoke_queries = array_filter(
+                array_slice(
+                    Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                    $before_admin_revoke
+                ),
+                static function (array $q): bool {
+                    $sql = $q['raw_query'] ?? $q['query'] ?? '';
+                    return str_contains($sql, 'glpi_users_sessions')
+                        || str_contains($sql, 'glpi_users_sessionhistories')
+                        || str_contains($sql, 'glpi_usertokens');
+                }
             );
-            $this->assertLessThanOrEqual(10, count($admin_revoke_queries), 'revokeAllSessionsExceptCurrent() must batch session/history/token SQL queries');
+            $this->assertLessThanOrEqual(4, count($admin_revoke_queries), 'revokeAllSessionsExceptCurrent() must batch session/history/token SQL queries');
             $this->assertSame(0, countElementsInTable('glpi_users_sessions', [
                 'login_session_uid' => ['LIKE', 'adm_rev_%'],
             ]));
