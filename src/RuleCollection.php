@@ -356,6 +356,9 @@ class RuleCollection extends CommonDBTM
 
                     foreach ($rules as $rule) {
                         $tempRule = $this->getRuleClass();
+                        if ($tempRule === null) {
+                            continue;
+                        }
                         $tempRule->fields = $rule_fields !== null ? array_intersect_key($rule, $rule_fields) : $rule;
                         if ($retrieve_criteria) {
                             $tempRule->criterias = $criterias_by_rule[$rule['id']] ?? [];

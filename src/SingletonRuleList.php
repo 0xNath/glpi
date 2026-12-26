@@ -43,7 +43,7 @@ class SingletonRuleList
     public int $load = 0;
 
     /**
-     * @var array<string, array<int, array<string, self>>>
+     * @var array<string, array<int, array<int|string, self>>>
      */
     private static array $instances = [];
 
@@ -66,13 +66,13 @@ class SingletonRuleList
         // Clear any non-default condition/filter buckets so they never remain stale after a legacy reset.
         if (func_num_args() < 3 && isset(self::$instances[$type][$entity_key])) {
             foreach (array_keys(self::$instances[$type][$entity_key]) as $existing_key) {
-                if ($existing_key !== '0') {
+                if ($existing_key !== 'c0:') {
                     unset(self::$instances[$type][$entity_key][$existing_key]);
                 }
             }
         }
 
-        $bucket_key = $filter_context === '' ? (string) $condition : ($condition . ':' . $filter_context);
+        $bucket_key = 'c' . $condition . ':' . $filter_context;
         if (!isset(self::$instances[$type][$entity_key][$bucket_key])) {
             self::$instances[$type][$entity_key][$bucket_key] = new self();
         }

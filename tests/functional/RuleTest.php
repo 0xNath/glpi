@@ -34,6 +34,7 @@
 
 namespace tests\units;
 
+use Glpi\Debug\Profile;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Tests\DbTestCase;
 use Glpi\Tests\Glpi\ITILTrait;
@@ -1293,7 +1294,7 @@ class RuleTest extends DbTestCase
         $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
         $count_rule_queries = static function (int $offset): int {
             $queries = array_slice(
-                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
                 $offset
             );
             $matched = array_filter(
@@ -1309,7 +1310,7 @@ class RuleTest extends DbTestCase
         };
 
         try {
-            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $collection = new RuleTicketCollection($this->getTestRootEntity(true));
             $collection->getCollectionDatas(1, 1);
 
@@ -1317,7 +1318,7 @@ class RuleTest extends DbTestCase
             $this->assertSame(3, $count_rule_queries($before));
 
             // Empty collection must be cached on first call (0 queries on second call).
-            $before_empty = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_empty = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $empty_collection = new MyRuleTestCollection();
             $empty_collection->getCollectionDatas(1, 1);
             $this->assertSame(1, $count_rule_queries($before_empty));
@@ -1357,7 +1358,7 @@ class RuleTest extends DbTestCase
         $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
         $count_matching_queries = static function (int $offset, array $needles): int {
             $queries = array_slice(
-                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
                 $offset
             );
             $matched = array_filter(
@@ -1383,7 +1384,7 @@ class RuleTest extends DbTestCase
             $c2 = new RuleTicketCollection($root_entity);
             $c2->getCollectionDatas(true, true, RuleTicket::ONUPDATE);
 
-            $before_alt = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_alt = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $c3 = new RuleTicketCollection($root_entity);
             $c3->getCollectionDatas(true, true, RuleTicket::ONADD);
             $c4 = new RuleTicketCollection($root_entity);
@@ -1396,7 +1397,7 @@ class RuleTest extends DbTestCase
 
             // 2. Updating/creating a rule must invalidate SingletonRuleList immediately.
             $this->updateItem(RuleTicket::class, $add_rule->getID(), ['name' => 'Add-only rule renamed']);
-            $before_inv = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_inv = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $c5 = new RuleTicketCollection($root_entity);
             $c5->getCollectionDatas(true, true, RuleTicket::ONADD);
             $this->assertGreaterThan(
@@ -1405,11 +1406,13 @@ class RuleTest extends DbTestCase
                 'Rule update must invalidate SingletonRuleList'
             );
 
-            // Legacy 2-argument SingletonRuleList::getInstance($type, $entity)->load = 0 reset must also clear ONADD/ONUPDATE buckets,
-            // and caller-injected $collection->RuleList instances must never be overwritten by getCollectionDatas().
+            // Legacy 2-argument SingletonRuleList::getInstance($type, $entity) preserves the default condition=0 bucket,
+            // while ->load = 0 reset clears ONADD/ONUPDATE buckets and caller-injected RuleList instances are never overwritten.
+            (new RuleTicketCollection($root_entity))->getCollectionDatas(1, 1, 0);
+            $this->assertSame(7, \SingletonRuleList::getInstance(RuleTicket::class, $root_entity)->load);
             \SingletonRuleList::getInstance(RuleTicket::class, $root_entity)->load = 0;
             \SingletonRuleList::getInstance(RuleTicket::class, $root_entity)->list = [];
-            $before_legacy_reset = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_legacy_reset = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $c_legacy = new RuleTicketCollection($root_entity);
             $c_legacy->getCollectionDatas(true, true, RuleTicket::ONADD);
             $this->assertGreaterThan(
@@ -1492,7 +1495,7 @@ class RuleTest extends DbTestCase
 
             // 3. When no rule uses _date_creation_calendars_id, Ticket::add() and Ticket::update() must execute
             //    0 glpi_calendars / glpi_calendarsegments queries.
-            $before_ticket = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_ticket = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $ticket = new \Ticket();
             $tickets_id = $ticket->add([
                 'name'        => 'Ticket without calendar rules',

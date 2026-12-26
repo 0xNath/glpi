@@ -10812,7 +10812,7 @@ abstract class CommonITILObject extends CommonDBTM implements KanbanInterface, T
 
         // Only evaluate calendars when at least one active business rule uses `_date_creation_calendars_id`.
         $rule_collection = static::getRuleCollectionClassInstance((int) $entities_id);
-        $rule_collection->getCollectionDatas(true, true, $this->current_rules_condition ?? 0);
+        $rule_collection->getCollectionDatas(1, 1, $this->current_rules_condition ?? 0);
         $needs_creation_calendars = false;
         foreach ($rule_collection->RuleList->list ?? [] as $active_rule) {
             foreach ($active_rule->criterias as $criterion) {
