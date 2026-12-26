@@ -85,7 +85,7 @@ class RuleTest extends DbTestCase
         $obj = Rule::getRuleObjectByID($rules_id);
         $this->assertInstanceOf(\RuleDictionnarySoftware::class, $obj);
 
-        $this->assertNull(Rule::getRuleObjectByID(100));
+        $this->assertNull(Rule::getRuleObjectByID((int) $rules_id + 1));
     }
 
     public function testGetConditionsArray()
