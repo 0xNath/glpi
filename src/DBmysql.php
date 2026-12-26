@@ -363,7 +363,7 @@ class DBmysql
 
         $matches = [];
         if (preg_match('/^\[(?<ipv6>[^\]]+)\](?::(?<rest>.*))?\z/', $host, $matches) === 1) {
-            $clean_host = $persistent_prefix . $matches['ipv6'];
+            $clean_host = $persistent_prefix . ($matches['ipv6'] ?? '');
             $rest = $matches['rest'] ?? '';
             if ($rest === '') {
                 return ['host' => $clean_host, 'port' => null, 'socket' => null];

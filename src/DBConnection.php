@@ -531,7 +531,7 @@ class DBConnection extends CommonGLPI
         self::resetReadConnectionCache();
         if (self::isDBReplicaActive()) {
             include_once(GLPI_CONFIG_DIR . "/" . self::DBREPLICA_FILE);
-            if ($DB instanceof DBmysql && $DB->connected) {
+            if (self::isDbAvailable()) {
                 $DB->close();
             }
             $DB = new DBReplica();
@@ -560,7 +560,7 @@ class DBConnection extends CommonGLPI
         global $DB;
 
         self::resetReadConnectionCache();
-        if ($DB instanceof DBmysql && $DB->connected) {
+        if (self::isDbAvailable()) {
             $DB->close();
         }
         $DB = new DB();
@@ -672,7 +672,7 @@ class DBConnection extends CommonGLPI
         global $DB;
 
         self::resetReadConnectionCache();
-        if ($DB instanceof DBmysql && $DB->connected) {
+        if (self::isDbAvailable()) {
             $DB->close();
         }
         $DB  = null;
