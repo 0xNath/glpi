@@ -37,7 +37,6 @@ use Glpi\Cache\CacheManager;
 use Glpi\Cache\I18nCache;
 use Glpi\Controller\InventoryController;
 use Glpi\DBAL\QueryExpression;
-use Glpi\DBAL\QuerySubQuery;
 use Glpi\Event;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Exception\SessionExpiredException;
@@ -1220,12 +1219,8 @@ class Session
                 ],
                 'WHERE'     => [
                     new QueryExpression(
-                        'EXISTS ' . ($session_subquery = new QuerySubQuery([
-                            'SELECT' => [new QueryExpression('1')],
-                            'FROM'   => 'glpi_users_sessions',
-                            'WHERE'  => ['login_session_uid' => $login_session_uid],
-                        ]))->getQuery(),
-                        values: $session_subquery->getParams()
+                        'EXISTS (SELECT 1 FROM `glpi_users_sessions` WHERE `login_session_uid` = ?)',
+                        values: [$login_session_uid]
                     ),
                     $user_table . '.id'         => $user_id,
                     $user_table . '.is_active'  => 1,
