@@ -308,7 +308,7 @@ class DBmysql
     public function connect($choice = null)
     {
         $this->connected = false;
-        $this->index_cache = [];
+        $this->clearSchemaCache();
         $this->server_version = null;
         $this->session_group_concat_max_len = null;
 
@@ -1030,10 +1030,12 @@ class DBmysql
     {
         $this->server_version = null;
         $this->session_group_concat_max_len = null;
+        $closed = false;
         if ($this->connected && isset($this->dbh)) {
-            return $this->dbh->close();
+            $closed = $this->dbh->close();
         }
-        return false;
+        $this->connected = false;
+        return $closed;
     }
 
     /**
@@ -1722,6 +1724,8 @@ class DBmysql
 
     /**
      * Get database raw version
+     *
+     * @param bool $usecache
      *
      * @return string
      */

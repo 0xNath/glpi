@@ -1393,10 +1393,42 @@ SQL,
                 $db->ensureGroupConcatMaxLen(8194304);
                 $this->assertCount(1, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_gc));
                 $db->close();
+                $this->assertFalse($db->connected);
                 $db->connect();
+                $this->assertTrue($db->connected);
                 $before_gc_reconn = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
                 $db->ensureGroupConcatMaxLen(8194304);
                 $this->assertCount(1, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_gc_reconn));
+
+                // 5. DbUtils::isForeignKeyContraint() returns true for existing FK and false for non-existing FK.
+                $suffix    = bin2hex(random_bytes(4));
+                $fk_parent = 'glpi_fk_parent_' . $suffix;
+                $fk_child  = 'glpi_fk_child_' . $suffix;
+                $fk_name   = 'fk_test_' . $suffix;
+                $charset   = \DBConnection::getDefaultCharset();
+                $collation = \DBConnection::getDefaultCollation();
+                $DB->doQuery(sprintf(
+                    'CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=%s COLLATE=%s',
+                    $fk_parent,
+                    $charset,
+                    $collation
+                ));
+                try {
+                    $DB->doQuery(sprintf(
+                        'CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL PRIMARY KEY, `parents_id` INT UNSIGNED NOT NULL, CONSTRAINT `%s` FOREIGN KEY (`parents_id`) REFERENCES `%s` (`id`)) ENGINE=InnoDB DEFAULT CHARSET=%s COLLATE=%s',
+                        $fk_child,
+                        $fk_name,
+                        $fk_parent,
+                        $charset,
+                        $collation
+                    ));
+                    $dbutils = new \DbUtils();
+                    $this->assertTrue($dbutils->isForeignKeyContraint($fk_child, $fk_name));
+                    $this->assertFalse($dbutils->isForeignKeyContraint($fk_child, 'fk_nonexistent_' . $suffix));
+                } finally {
+                    $DB->doQuery(sprintf('DROP TABLE IF EXISTS `%s`', $fk_child));
+                    $DB->doQuery(sprintf('DROP TABLE IF EXISTS `%s`', $fk_parent));
+                }
             } finally {
                 if ($prev_mode === null) {
                     unset($_SESSION['glpi_use_mode']);
