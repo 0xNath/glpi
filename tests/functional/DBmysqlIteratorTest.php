@@ -35,6 +35,7 @@
 namespace tests\units;
 
 use Glpi\DBAL\QueryExpression;
+use Glpi\DBAL\QueryIdentifier;
 use Glpi\DBAL\QueryParam;
 use Glpi\DBAL\QuerySubQuery;
 use Glpi\DBAL\QueryUnion;
@@ -2099,7 +2100,7 @@ class DBmysqlIteratorTest extends DbTestCase
         $this->assertSame('SELECT * FROM `foo` LIMIT 10 OFFSET 2', $it_lim->getSql());
 
         // 6. QueryIdentifier::withAlias(false) must omit alias, and GROUP BY must not mutate caller objects in place.
-        $ident = new \Glpi\DBAL\QueryIdentifier('foo.bar', 'bar_alias');
+        $ident = new QueryIdentifier('foo.bar', 'bar_alias');
         $expr  = new QueryExpression('COUNT(*)', 'cnt_alias');
         $it_grp = $this->it->execute([
             'SELECT'  => [$ident, $expr],
