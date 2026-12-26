@@ -44,6 +44,7 @@ use Consumable;
 use ConsumableItem;
 use DateTime;
 use DateTimeImmutable;
+use DBConnection;
 use DBmysql;
 use DCRoom;
 use DeviceSimcard;
@@ -557,7 +558,7 @@ class GLPITestCase extends TestCase
         User::clearNicknameCache();
         NotificationTarget::resetTargetCache();
         NotificationEvent::resetEventsCache();
-        \DBConnection::resetReadConnectionCache();
+        DBConnection::resetReadConnectionCache();
 
         // Reboot assets definitions
         AssetDefinitionManager::unsetInstance();

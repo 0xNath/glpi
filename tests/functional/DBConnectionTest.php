@@ -558,71 +558,133 @@ PHP,
         $this->assertStringContainsString("public \$dbsslca = '/etc/ssl/ca.pem';", $replica_cfg);
 
         // 3. getDbInstanceUsingParameters() must rawurlencode password so '%41' is not decoded into 'A' by DBmysql::connect().
+        $raw_dbhost = is_array($DB->dbhost) ? $DB->dbhost[0] : (string) $DB->dbhost;
+        $parsed_main = \DBmysql::parseHostPortSocket($raw_dbhost);
         $temp_user = 'glpi_pct_' . bin2hex(random_bytes(3));
         $pct_pass  = 'S3cr%41t;Pass!';
-        $DB->doQuery(sprintf("CREATE USER '%s'@'127.0.0.1' IDENTIFIED BY %s", $temp_user, $DB->quote($pct_pass)));
-        $DB->doQuery(sprintf("GRANT SELECT ON `%s`.* TO '%s'@'127.0.0.1'", $DB->dbdefault, $temp_user));
+        $DB->doQuery(sprintf("CREATE USER '%s'@'%%' IDENTIFIED BY %s", $temp_user, $DB->quote($pct_pass)));
+        $DB->doQuery(sprintf("GRANT SELECT ON `%s`.* TO '%s'@'%%'", $DB->dbdefault, $temp_user));
         try {
-            $pct_db = \DBConnection::getDbInstanceUsingParameters('127.0.0.1', $temp_user, $pct_pass, $DB->dbdefault);
+            $pct_db = \DBConnection::getDbInstanceUsingParameters($raw_dbhost, $temp_user, $pct_pass, $DB->dbdefault);
             try {
                 $this->assertTrue($pct_db->connected, 'Password containing %XX hex sequence must connect via getDbInstanceUsingParameters()');
             } finally {
                 $pct_db->close();
+                $this->assertFalse($pct_db->connected);
             }
 
-            // 4. Persistent prefix `p:127.0.0.1:3306` and IPv6 `[::1]:3306` / `p:[::1]:3306` parsing in DBmysql.
-            $persistent_db = \DBConnection::getDbInstanceUsingParameters('p:127.0.0.1:3306', $temp_user, $pct_pass, $DB->dbdefault);
+            // 4. Persistent prefix `p:` and IPv6 `[::1]:3306` / `p:[::1]:3306` parsing & formatting in DBmysql.
+            if ($parsed_main['socket'] !== null) {
+                $persistent_target = 'p:' . ($parsed_main['host'] === 'localhost' ? '' : $parsed_main['host']) . ':' . $parsed_main['socket'];
+            } else {
+                $port_num = $parsed_main['port'] ?? ((int) ini_get('mysqli.default_port') ?: 3306);
+                $persistent_target = 'p:' . \DBmysql::formatHostPort($parsed_main['host'], (string) $port_num);
+            }
+            $persistent_db = \DBConnection::getDbInstanceUsingParameters($persistent_target, $temp_user, $pct_pass, $DB->dbdefault);
             try {
-                $this->assertTrue($persistent_db->connected, 'Persistent host:port p:127.0.0.1:3306 must parse cleanly');
+                $this->assertTrue($persistent_db->connected, 'Persistent host descriptor must parse and connect cleanly');
             } finally {
                 $persistent_db->close();
             }
 
-            $parsed_ipv6 = $this->callPrivateMethod($DB, 'parseHostPortSocket', 'p:[::1]:3307');
+            $this->assertSame('[::1]:3307', \DBmysql::formatHostPort('::1', '3307'));
+            $this->assertSame('p:[::1]:3307', \DBmysql::formatHostPort('p:::1', '3307'));
+            $this->assertSame('::1', \DBmysql::formatHostPort('::1', null));
+            $this->assertSame('127.0.0.1:3307', \DBmysql::formatHostPort('127.0.0.1', '3307'));
+
+            $parsed_ipv6 = \DBmysql::parseHostPortSocket('p:[::1]:3307');
             $this->assertSame(['host' => 'p:::1', 'port' => 3307, 'socket' => null], $parsed_ipv6);
-            $parsed_bare_ipv6 = $this->callPrivateMethod($DB, 'parseHostPortSocket', '::1');
+            $parsed_bare_ipv6 = \DBmysql::parseHostPortSocket('::1');
             $this->assertSame(['host' => '::1', 'port' => null, 'socket' => null], $parsed_bare_ipv6);
-            $parsed_persistent_sock = $this->callPrivateMethod($DB, 'parseHostPortSocket', 'p::/var/run/mysqld/mysqld.sock');
+            $parsed_persistent_sock = \DBmysql::parseHostPortSocket('p::/var/run/mysqld/mysqld.sock');
             $this->assertSame('p:localhost', $parsed_persistent_sock['host']);
             $this->assertSame('/var/run/mysqld/mysqld.sock', $parsed_persistent_sock['socket']);
 
-            // 5. Unreachable DBReplica must report disconnected sentinel (> 1000000000) even when glpi_logs is empty,
-            //    and repeated getReadConnection() calls must memoize the failure without re-connecting on every call.
+            // 5. Isolate replica config file in vfsStream (safe under paratest -p 4):
+            //    - Unreachable DBReplica must report disconnected sentinel (> 1000000000) even when a separate
+            //      connection genuinely sees getHistoryMaxDate() == 0, and memoize hard connection failure.
+            //    - Reachable DBReplica must keep its handle open across transient lag in mode 2 and recover once caught up.
             if (!class_exists('DBReplica', false)) {
-                eval('class DBReplica extends DBmysql { public static int $connect_attempts = 0; public $dbhost = "127.0.0.1:1"; public $dbuser = "nobody"; public $dbpassword = ""; public $dbdefault = "none"; public $replica = true; public function connect($choice = null) { self::$connect_attempts++; parent::connect($choice); } }');
+                eval('class DBReplica extends DBmysql { public static int $connect_attempts = 0; public static string $target_host = "127.0.0.1:1"; public static string $target_user = "nobody"; public static string $target_password = ""; public static string $target_db = "none"; public $dbhost = "127.0.0.1:1"; public $dbuser = "nobody"; public $dbpassword = ""; public $dbdefault = "none"; public $replica = true; public function connect($choice = null) { $this->dbhost = self::$target_host; $this->dbuser = self::$target_user; $this->dbpassword = self::$target_password; $this->dbdefault = self::$target_db; self::$connect_attempts++; parent::connect($choice); } }');
             }
-            $replica_file = GLPI_CONFIG_DIR . '/' . \DBConnection::DBREPLICA_FILE;
-            $had_replica_file = file_exists($replica_file);
-            if (!$had_replica_file) {
-                file_put_contents($replica_file, "<?php\n");
-            }
+            $vfs_config_dir = vfsStream::url('config-dir');
+            file_put_contents($vfs_config_dir . '/' . \DBConnection::DBREPLICA_FILE, "<?php\n");
+
             $prev_use_replica = $GLOBALS['CFG_GLPI']['use_replica_for_search'] ?? 0;
-            $GLOBALS['CFG_GLPI']['use_replica_for_search'] = 4;
+            $prev_maxhistory = $_SESSION['glpi_maxhistory'] ?? null;
             \DBConnection::resetReadConnectionCache();
-            $DB->beginTransaction();
             try {
-                if (property_exists('DBReplica', 'connect_attempts')) {
+                if (property_exists('DBReplica', 'target_host')) {
+                    \DBReplica::$target_host = '127.0.0.1:1';
+                    \DBReplica::$target_user = 'nobody';
+                    \DBReplica::$target_password = '';
+                    \DBReplica::$target_db = 'none';
                     \DBReplica::$connect_attempts = 0;
                 }
-                $this->assertSame($DB, \DBConnection::getReadConnection());
-                $this->assertSame($DB, \DBConnection::getReadConnection());
-                $this->assertSame($DB, \DBConnection::getReadConnection());
+                $GLOBALS['CFG_GLPI']['use_replica_for_search'] = 4;
+                $this->assertSame($DB, \DBConnection::getReadConnection($vfs_config_dir));
+                $this->assertSame($DB, \DBConnection::getReadConnection($vfs_config_dir));
+                $this->assertSame($DB, \DBConnection::getReadConnection($vfs_config_dir));
                 if (property_exists('DBReplica', 'connect_attempts')) {
                     $this->assertSame(1, \DBReplica::$connect_attempts, 'Unreachable replica failure must be memoized across getReadConnection() calls');
                 }
 
+                $logs_backup = 'glpi_logs_bak_' . bin2hex(random_bytes(4));
+                $DB->doQuery(sprintf('CREATE TEMPORARY TABLE `%s` AS SELECT * FROM `glpi_logs`', $logs_backup));
                 $DB->doQuery('DELETE FROM `glpi_logs`');
-                $this->assertGreaterThan(1000000000, \DBConnection::getReplicateDelay());
+                try {
+                    $separate_main = new \DB();
+                    try {
+                        $this->assertSame(0, (int) \DBConnection::getHistoryMaxDate($separate_main));
+                    } finally {
+                        $separate_main->close();
+                    }
+                    $this->assertGreaterThan(1000000000, \DBConnection::getReplicateDelay(null, $vfs_config_dir));
+                } finally {
+                    $DB->doQuery(sprintf('INSERT INTO `glpi_logs` SELECT * FROM `%s`', $logs_backup));
+                    $DB->doQuery(sprintf('DROP TEMPORARY TABLE IF EXISTS `%s`', $logs_backup));
+                }
+
+                if (property_exists('DBReplica', 'target_host')) {
+                    \DBConnection::resetReadConnectionCache();
+                    \DBReplica::$target_host = $raw_dbhost;
+                    \DBReplica::$target_user = $DB->dbuser;
+                    \DBReplica::$target_password = $DB->dbpassword;
+                    \DBReplica::$target_db = $DB->dbdefault;
+                    \DBReplica::$connect_attempts = 0;
+
+                    $GLOBALS['CFG_GLPI']['use_replica_for_search'] = 2;
+                    $_SESSION['glpi_maxhistory'] = PHP_INT_MAX;
+                    $this->assertSame($DB, \DBConnection::getReadConnection($vfs_config_dir), 'Lagging replica must fall back to main without closing handle');
+                    $this->assertSame(1, \DBReplica::$connect_attempts);
+
+                    $this->assertNotFalse($DB->insert('glpi_logs', [
+                        'itemtype' => 'Computer',
+                        'items_id' => 1,
+                        'date_mod' => '2026-01-01 00:00:00',
+                    ]));
+                    $temp_log_id = (int) $DB->insertId();
+                    try {
+                        $_SESSION['glpi_maxhistory'] = $temp_log_id;
+                        $replica_conn = \DBConnection::getReadConnection($vfs_config_dir);
+                        $this->assertNotSame($DB, $replica_conn, 'Replica must recover after transient lag without reconnecting');
+                        $this->assertSame(1, \DBReplica::$connect_attempts);
+                        $this->assertSame($replica_conn, \DBConnection::getReadConnection($vfs_config_dir));
+                    } finally {
+                        $DB->delete('glpi_logs', ['id' => $temp_log_id]);
+                    }
+                }
             } finally {
-                $DB->rollBack();
+                if ($prev_maxhistory === null) {
+                    unset($_SESSION['glpi_maxhistory']);
+                } else {
+                    $_SESSION['glpi_maxhistory'] = $prev_maxhistory;
+                }
                 $GLOBALS['CFG_GLPI']['use_replica_for_search'] = $prev_use_replica;
                 \DBConnection::resetReadConnectionCache();
-                if (!$had_replica_file && file_exists($replica_file)) {
-                    unlink($replica_file);
-                }
             }
         } finally {
-            $DB->doQuery(sprintf("DROP USER IF EXISTS '%s'@'127.0.0.1'", $temp_user));
+            $DB->doQuery(sprintf("DROP USER IF EXISTS '%s'@'%%'", $temp_user));
         }
     }
 }

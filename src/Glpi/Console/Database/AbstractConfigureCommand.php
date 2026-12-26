@@ -286,7 +286,7 @@ abstract class AbstractConfigureCommand extends AbstractCommand
         $db_name     = $input->getOption('db-name');
         $db_port     = $input->getOption('db-port');
         $db_user     = $input->getOption('db-user');
-        $db_hostport = $db_host . (!empty($db_port) ? ':' . $db_port : '');
+        $db_hostport = DBmysql::formatHostPort((string) $db_host, $db_port !== null ? (string) $db_port : null);
 
         $reconfigure = $input->getOption('reconfigure');
         $strict_configuration = $input->getOption('strict-configuration');
@@ -331,13 +331,16 @@ abstract class AbstractConfigureCommand extends AbstractCommand
             $flags = MYSQLI_CLIENT_SSL;
             $mysqli->ssl_set($db_ssl_key, $db_ssl_cert, $db_ssl_ca, $db_ssl_capath, $db_ssl_cipher);
         }
-        if (intval($db_port) > 0) {
-            // Network port
-            @$mysqli->real_connect($db_host, $db_user, $db_pass, null, $db_port, null, $flags);
-        } else {
-            // Unix Domain Socket
-            @$mysqli->real_connect($db_host, $db_user, $db_pass, null, 0, $db_port, $flags);
-        }
+        $parsed_host = DBmysql::parseHostPortSocket($db_hostport);
+        @$mysqli->real_connect(
+            $parsed_host['host'],
+            $db_user,
+            $db_pass,
+            null,
+            $parsed_host['port'],
+            $parsed_host['socket'],
+            $flags
+        );
 
         if (0 !== $mysqli->connect_errno) {
             $message = sprintf(

@@ -588,7 +588,7 @@ class Config extends CommonDBTM
             return;
         }
 
-        $DBReplica = DBConnection::getDBReplicaConf();
+        $DBReplica = DBConnection::getDBReplicaProperties();
         $replica_config = [
             'host' => is_array($DBReplica->dbhost) ? implode(' ', $DBReplica->dbhost) : $DBReplica->dbhost,
             'default' => $DBReplica->dbdefault,

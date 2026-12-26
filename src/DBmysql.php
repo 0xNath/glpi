@@ -321,7 +321,7 @@ class DBmysql
         // Add timeout option to avoid infinite connection
         $this->dbh->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5);
 
-        $parsed = $this->parseHostPortSocket((string) $host);
+        $parsed = self::parseHostPortSocket((string) $host);
         @$this->dbh->real_connect(
             $parsed['host'],
             $this->dbuser,
@@ -353,7 +353,7 @@ class DBmysql
      *
      * @return array{host: string, port: ?int, socket: ?string}
      */
-    private function parseHostPortSocket(string $host): array
+    public static function parseHostPortSocket(string $host): array
     {
         $persistent_prefix = '';
         if (str_starts_with($host, 'p:')) {
@@ -362,7 +362,7 @@ class DBmysql
         }
 
         $matches = [];
-        if (preg_match('/^\[(?<ipv6>[^\]]+)\](?::(?<rest>.*))?$/', $host, $matches) === 1) {
+        if (preg_match('/^\[(?<ipv6>[^\]]+)\](?::(?<rest>.*))?\z/', $host, $matches) === 1) {
             $clean_host = $persistent_prefix . $matches['ipv6'];
             $rest = $matches['rest'] ?? '';
             if ($rest === '') {
@@ -397,6 +397,30 @@ class DBmysql
             'port'   => (int) ini_get('mysqli.default_port'),
             'socket' => $rest,
         ];
+    }
+
+    /**
+     * Format a host and optional port/socket into a single host descriptor,
+     * bracketing bare IPv6 literals when {@see $port} is non-empty.
+     */
+    public static function formatHostPort(string $host, ?string $port): string
+    {
+        if ($port === null || $port === '') {
+            return $host;
+        }
+
+        $persistent_prefix = '';
+        $raw_host = $host;
+        if (str_starts_with($raw_host, 'p:')) {
+            $persistent_prefix = 'p:';
+            $raw_host = substr($raw_host, 2);
+        }
+
+        if (!str_starts_with($raw_host, '[') && substr_count($raw_host, ':') >= 2) {
+            $raw_host = '[' . $raw_host . ']';
+        }
+
+        return $persistent_prefix . $raw_host . ':' . $port;
     }
 
     /**
@@ -1029,10 +1053,12 @@ class DBmysql
      */
     public function close()
     {
+        $closed = false;
         if ($this->connected && isset($this->dbh)) {
-            return $this->dbh->close();
+            $closed = $this->dbh->close();
         }
-        return false;
+        $this->connected = false;
+        return $closed;
     }
 
     /**
