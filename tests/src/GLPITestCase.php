@@ -80,6 +80,7 @@ use ReflectionMethod;
 use ReflectionProperty;
 use SebastianBergmann\Comparator\ComparisonFailure;
 use Session;
+use SingletonRuleList;
 use Software;
 use SoftwareLicense;
 use Throwable;
@@ -557,7 +558,7 @@ class GLPITestCase extends TestCase
         User::clearNicknameCache();
         NotificationTarget::resetTargetCache();
         NotificationEvent::resetEventsCache();
-        \SingletonRuleList::reset();
+        SingletonRuleList::reset();
 
         // Reboot assets definitions
         AssetDefinitionManager::unsetInstance();

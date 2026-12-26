@@ -10806,7 +10806,8 @@ abstract class CommonITILObject extends CommonDBTM implements KanbanInterface, T
     {
         global $DB;
 
-        $entities_id = $input['entities_id']
+        $entities_id = $this->current_rules_entity
+            ?? $input['entities_id']
             ?? $this->fields['entities_id'];
 
         // Only evaluate calendars when at least one active business rule uses `_date_creation_calendars_id`.
@@ -11421,18 +11422,23 @@ abstract class CommonITILObject extends CommonDBTM implements KanbanInterface, T
     }
 
     /**
+     * Current business-rule condition evaluated inside `processRules()`, while preserving
+     * `fillInputForBusinessRules(array &$input)` signature compatibility for subclasses and plugins.
+     */
+    private ?int $current_rules_condition = null;
+
+    /**
+     * Effective entity ID evaluated inside `processRules()`.
+     */
+    private ?int $current_rules_entity = null;
+
+    /**
      * @param int $condition
      * @phpstan-param RuleCommonITILObject::ON* $condition
      * @param array $input
      * @param int $entid
      * @return void
      */
-    /**
-     * Current business-rule condition evaluated inside `processRules()`, while preserving
-     * `fillInputForBusinessRules(array &$input)` signature compatibility for subclasses and plugins.
-     */
-    private ?int $current_rules_condition = null;
-
     protected function processRules(int $condition, array &$input, int $entid = -1): void
     {
         if (isset($input['_skip_rules']) && $input['_skip_rules'] !== false) {
@@ -11444,10 +11450,12 @@ abstract class CommonITILObject extends CommonDBTM implements KanbanInterface, T
         }
 
         $this->current_rules_condition = $condition;
+        $this->current_rules_entity = (int) $entid;
         try {
             $this->fillInputForBusinessRules($input);
         } finally {
             $this->current_rules_condition = null;
+            $this->current_rules_entity = null;
         }
 
         $rules = static::getRuleCollectionClassInstance((int) $entid);
@@ -11483,6 +11491,13 @@ abstract class CommonITILObject extends CommonDBTM implements KanbanInterface, T
                         $changes[] = $key;
                     }
                 }
+            }
+            if (
+                array_key_exists('date_creation', $input)
+                && ($this->fields['date_creation'] ?? null) != $input['date_creation']
+                && !in_array('_date_creation_calendars_id', $changes, true)
+            ) {
+                $changes[] = '_date_creation_calendars_id';
             }
             if (count($changes)) {
                 $rules_options['only_criteria'] = $changes;

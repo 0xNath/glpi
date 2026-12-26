@@ -856,6 +856,8 @@ class Migration
             $this->db->insert('glpi_ruleactions', $values);
         }
 
+        SingletonRuleList::reset();
+
         return $rid;
     }
 

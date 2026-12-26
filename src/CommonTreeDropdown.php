@@ -261,6 +261,9 @@ abstract class CommonTreeDropdown extends CommonDropdown
         if ($changeParent) {
             $ckey = 'ancestors_cache_' . $this->getTable() . '_' . $ID;
             $GLPI_CACHE->delete($ckey);
+            if ($this instanceof Entity) {
+                SingletonRuleList::reset();
+            }
         }
 
         if (($updateName) || ($changeParent)) {

@@ -1426,6 +1426,70 @@ class RuleTest extends DbTestCase
             $c_injected->getCollectionDatas(true, true, RuleTicket::ONADD);
             $this->assertSame($injected_list, $c_injected->RuleList, 'Caller-injected RuleList must be preserved');
 
+            // Migration::createRule() bypasses Rule::add() and must invalidate SingletonRuleList.
+            (new RuleTicketCollection($root_entity))->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $migration = new \Migration('11.0.0');
+            $mig_rule_name = 'Migration RuleTicket ' . bin2hex(random_bytes(3));
+            $mig_rule_id = $migration->createRule(
+                [
+                    'name'         => $mig_rule_name,
+                    'entities_id'  => $root_entity,
+                    'is_recursive' => 0,
+                    'sub_type'     => RuleTicket::class,
+                    'match'        => Rule::AND_MATCHING,
+                    'condition'    => RuleTicket::ONADD,
+                    'is_active'    => 1,
+                ],
+                [
+                    [
+                        'criteria'  => 'name',
+                        'condition' => Rule::PATTERN_IS,
+                        'pattern'   => '__never_match_migration_rule__',
+                    ],
+                ],
+                [
+                    [
+                        'action_type' => 'assign',
+                        'field'       => 'urgency',
+                        'value'       => 2,
+                    ],
+                ]
+            );
+            $this->assertGreaterThan(0, $mig_rule_id);
+            $c_after_mig = new RuleTicketCollection($root_entity);
+            $c_after_mig->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $mig_loaded_ids = array_map(static fn($r) => (int) $r->fields['id'], $c_after_mig->RuleList->list);
+            $this->assertContains($mig_rule_id, $mig_loaded_ids, 'Migration::createRule() must invalidate SingletonRuleList');
+
+            // Reparenting an Entity (CommonTreeDropdown::regenerateTreeUnderID()) must invalidate SingletonRuleList
+            // so inherited recursive ancestor rules update immediately.
+            $parent_a = $this->createItem(\Entity::class, ['name' => 'Rule Parent A', 'entities_id' => $root_entity]);
+            $parent_b = $this->createItem(\Entity::class, ['name' => 'Rule Parent B', 'entities_id' => $root_entity]);
+            $child_ent = $this->createItem(\Entity::class, ['name' => 'Rule Child Ent', 'entities_id' => $parent_a->getID()]);
+            $parent_b_rule_builder = new RuleBuilder('Parent B recursive rule', RuleTicket::class);
+            $parent_b_rule_builder->setEntity($parent_b->getID())
+                ->setIsRecursive(true)
+                ->setCondtion(RuleTicket::ONADD)
+                ->addCriteria('name', Rule::PATTERN_IS, '__never_match_parent_b__')
+                ->addAction('assign', 'urgency', 2);
+            $parent_b_rule = $this->createRule($parent_b_rule_builder);
+
+            $c_child_before = new RuleTicketCollection($child_ent->getID());
+            $c_child_before->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $this->assertNotContains(
+                $parent_b_rule->getID(),
+                array_map(static fn($r) => (int) $r->fields['id'], $c_child_before->RuleList->list)
+            );
+
+            $this->updateItem(\Entity::class, $child_ent->getID(), ['entities_id' => $parent_b->getID()]);
+            $c_child_after = new RuleTicketCollection($child_ent->getID());
+            $c_child_after->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $this->assertContains(
+                $parent_b_rule->getID(),
+                array_map(static fn($r) => (int) $r->fields['id'], $c_child_after->RuleList->list),
+                'Entity reparenting must invalidate SingletonRuleList so new ancestor recursive rules apply'
+            );
+
             // 3. When no rule uses _date_creation_calendars_id, Ticket::add() and Ticket::update() must execute
             //    0 glpi_calendars / glpi_calendarsegments queries.
             $before_ticket = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
@@ -1474,6 +1538,22 @@ class RuleTest extends DbTestCase
             ]));
             $this->assertTrue($work_ticket->getFromDB($work_ticket_id));
             $this->assertSame(3, (int) $work_ticket->fields['urgency'], 'Unchanged virtual _date_creation_calendars_id must not trigger ONUPDATE rules');
+
+            // Updating date_creation to an off-hours timestamp (Sunday 03:00, when $calendars is empty so
+            // _date_creation_calendars_id is omitted from $input) must still mark _date_creation_calendars_id changed on ONUPDATE.
+            $offhours_upd_builder = new RuleBuilder('Off-hours Calendar ONUPDATE rule', RuleTicket::class);
+            $offhours_upd_builder->setEntity($root_entity)
+                ->setCondtion(RuleTicket::ONUPDATE)
+                ->addCriteria('_date_creation_calendars_id', Rule::PATTERN_IS_NOT, $default_calendar_id)
+                ->addAction('assign', 'urgency', 4);
+            $this->createRule($offhours_upd_builder);
+
+            $this->assertTrue($work_ticket->update([
+                'id'            => $work_ticket_id,
+                'date_creation' => '2026-01-04 03:00:00',
+            ]));
+            $this->assertTrue($work_ticket->getFromDB($work_ticket_id));
+            $this->assertSame(4, (int) $work_ticket->fields['urgency'], 'Updating date_creation to off-hours must still trigger ONUPDATE calendar rules');
 
             // And an ONADD calendar rule during working hours must still evaluate calendars and match accurately.
             $cal_add_builder = new RuleBuilder('Calendar ONADD rule', RuleTicket::class);
