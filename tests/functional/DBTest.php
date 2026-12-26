@@ -185,7 +185,7 @@ class DBTest extends GLPITestCase
     #[DataProvider('nameProvider')]
     public function testQuoteName($raw, $quoted)
     {
-        $this->assertSame($quoted, \DBmysql::quoteName($raw));
+        $this->assertSame($quoted, DBmysql::quoteName($raw));
     }
 
     public static function dataValue()
@@ -209,7 +209,7 @@ class DBTest extends GLPITestCase
     #[DataProvider('dataValue')]
     public function testQuoteValue($raw, $expected)
     {
-        $this->assertSame($expected, \DBmysql::quoteValue($raw));
+        $this->assertSame($expected, DBmysql::quoteValue($raw));
     }
 
     public static function dataInterpolateParams(): iterable
@@ -369,7 +369,7 @@ class DBTest extends GLPITestCase
                 [],
             ], [
                 'table', [
-                    'field'  => new QueryExpression(\DBmysql::quoteName('field') . ' + 1'),
+                    'field'  => new QueryExpression(DBmysql::quoteName('field') . ' + 1'),
                 ], [
                     'id'  => [1, 2],
                 ],
@@ -378,7 +378,7 @@ class DBTest extends GLPITestCase
                 [1, 2],
             ], [
                 'table', [
-                    'field'  => new QueryExpression(\DBmysql::quoteName('field') . ' + 1'),
+                    'field'  => new QueryExpression(DBmysql::quoteName('field') . ' + 1'),
                 ], [
                     'id'  => [1, 2],
                 ],
@@ -711,7 +711,7 @@ class DBTest extends GLPITestCase
                 $db->request(['FROM' => 'glpi_nonexistent_rollback_errno_probe']);
                 $this->fail('Expected StatementException for missing table');
             } catch (StatementException $e) {
-                $this->assertSame(1146, $e->getCode());
+                $this->assertSame(0, $e->getCode());
                 $this->assertSame(1146, $db->errno());
             }
             $db->rollBack();

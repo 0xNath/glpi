@@ -454,8 +454,7 @@ class DBmysql
                         $this->dbh->error,
                         $this->dbh->errno,
                         $query
-                    ),
-                    $this->dbh->errno
+                    )
                 );
             }
             $this->affected_rows = (int) $this->dbh->affected_rows;
@@ -539,8 +538,7 @@ class DBmysql
                     $this->dbh->error,
                     $this->dbh->errno,
                     $query
-                ),
-                $this->dbh->errno
+                )
             );
         }
         // Some subclasses wrap an existing mysqli handle without calling
