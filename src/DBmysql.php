@@ -290,6 +290,7 @@ class DBmysql
     public function connect($choice = null)
     {
         $this->connected = false;
+        $this->transaction_level = 0;
 
         // Do not trigger errors nor throw exceptions at PHP level
         // as we already extract error and log while fetching result.
@@ -418,7 +419,7 @@ class DBmysql
             }
             $this->affected_rows = (int) $this->dbh->affected_rows;
 
-            if (preg_match('/^\s*(ALTER|CREATE|DROP|RENAME)\s+/i', $query) === 1) {
+            if (preg_match('/^(ALTER|CREATE|DROP|RENAME)\s+/i', $this->stripLeadingSqlComments($query)) === 1) {
                 $this->clearSchemaCache();
             }
         }
@@ -485,6 +486,7 @@ class DBmysql
      */
     public function prepare($query)
     {
+        $this->checkForDDLInsideTransaction((string) $query);
         $res = $this->dbh->prepare($query);
         if (!$res) {
             throw new StatementException(
@@ -978,10 +980,13 @@ class DBmysql
      */
     public function close()
     {
+        $closed = false;
         if ($this->connected && isset($this->dbh)) {
-            return $this->dbh->close();
+            $closed = $this->dbh->close();
         }
-        return false;
+        $this->connected = false;
+        $this->transaction_level = 0;
+        return $closed;
     }
 
     /**
@@ -1114,7 +1119,7 @@ class DBmysql
      */
     public function getLock($name)
     {
-        $name          = $this->quote($this->dbdefault . '.' . $name);
+        $name          = $this->quote($this->formatLockName((string) $name));
         $query         = "SELECT GET_LOCK($name, 0)";
         /** @var mysqli_result $result */
         $result        = $this->doQuery($query);
@@ -1134,13 +1139,30 @@ class DBmysql
      */
     public function releaseLock($name)
     {
-        $name          = $this->quote($this->dbdefault . '.' . $name);
+        $name          = $this->quote($this->formatLockName((string) $name));
         $query         = "SELECT RELEASE_LOCK($name)";
         /** @var mysqli_result $result */
         $result        = $this->doQuery($query);
         [$lock_ok] = $this->fetchRow($result);
 
-        return $lock_ok;
+        return (bool) $lock_ok;
+    }
+
+    /**
+     * Format a database-scoped lock name bounded to at most 64 valid UTF-8 bytes
+     * (within MySQL's 64-character `GET_LOCK` limit) without splitting multi-byte characters.
+     */
+    private function formatLockName(string $name): string
+    {
+        $fullname = $this->dbdefault . '.' . $name;
+        if (strlen($fullname) > 64) {
+            $prefix = mb_check_encoding($fullname, 'UTF-8')
+                ? mb_strcut($fullname, 0, 31, 'UTF-8')
+                : substr(hash('sha256', 'prefix:' . $fullname), 0, 31);
+            return $prefix . ':' . substr(hash('sha256', $fullname), 0, 32);
+        }
+
+        return $fullname;
     }
 
 
@@ -1751,6 +1773,9 @@ class DBmysql
         if ($success) {
             $this->transaction_level++;
         } else {
+            if (in_array($this->dbh->errno, [2006, 2013], true)) {
+                $this->transaction_level = 0;
+            }
             throw new RuntimeException("Failed to start transaction.");
         }
     }
@@ -1776,8 +1801,12 @@ class DBmysql
         if ($success) {
             $this->transaction_level--;
         } else {
+            if (in_array($this->dbh->errno, [2006, 2013], true)) {
+                $this->transaction_level = 0;
+            } elseif ($this->isInNestedTransaction() && $this->dbh->errno === 1305) {
+                $this->transaction_level--;
+            }
             $exception = new RuntimeException("Failed to commit transaction.");
-            ;
 
             // Error is logged here since it is likely to caught and silented by the caller.
             // It may result in being logged twice, but it is probalby preferable than risking having it not logged
@@ -1804,9 +1833,8 @@ class DBmysql
         if (!$this->isInNestedTransaction()) {
             // A simple transaction is underway, roll it back.
             $success = $this->dbh->rollback();
-            if ($success) {
-                $this->transaction_level--;
-            } else {
+            $this->transaction_level = 0;
+            if (!$success) {
                 $exception = new RuntimeException("Failed to rollback transaction.");
 
                 // Error is logged here since it is likely to caught and silented by the caller.
@@ -1825,8 +1853,15 @@ class DBmysql
             $savepoint = $this->formatAndQuoteSavePointName(
                 $this->transaction_level
             );
-            $this->doQuery("ROLLBACK TO $savepoint");
-            $this->transaction_level--;
+            try {
+                $this->doQuery("ROLLBACK TO $savepoint");
+            } finally {
+                if (in_array($this->dbh->errno, [2006, 2013], true)) {
+                    $this->transaction_level = 0;
+                } else {
+                    $this->transaction_level--;
+                }
+            }
         }
     }
 
@@ -2167,6 +2202,7 @@ class DBmysql
     public function executeStatement(mysqli_stmt $stmt, ?array $params = null, ?array $types = null): void
     {
         $query = $this->getStatementQuery($stmt);
+        $this->checkForDDLInsideTransaction($query);
         $debug_data = [
             'query' => $query,
             'time' => 0,
@@ -2368,7 +2404,11 @@ class DBmysql
             return;
         }
 
-        if (preg_match('/^\s*(ALTER|CREATE|DROP|RENAME|TRUNCATE)\s+/i', $query)) {
+        $stripped = $this->stripLeadingSqlComments($query);
+        if (
+            preg_match('/^(ALTER|CREATE|DROP|RENAME|TRUNCATE)\s+/i', $stripped) === 1
+            && preg_match('/^(?:CREATE(?:\s+OR\s+REPLACE)?|DROP)\s+TEMPORARY\s+TABLE\b/i', $stripped) !== 1
+        ) {
             throw new RuntimeException(
                 sprintf(
                     'DDL statement executed inside a transaction will cause an implicit commit: "%s".',
@@ -2376,6 +2416,97 @@ class DBmysql
                 )
             );
         }
+    }
+
+    /**
+     * Normalize the leading keyword prefix of an SQL query by stripping `--`, `#`, and `/* ... * /` comments
+     * (converting inline comments between leading keywords to single spaces) and unwrapping MySQL (`/*!...* /`)
+     * and MariaDB (`/*M!...* /`) executable comments, stopping before any quoted literal or identifier.
+     */
+    private function stripLeadingSqlComments(string $query): string
+    {
+        $buf = $query;
+        $len = strlen($buf);
+        $pos = 0;
+        $tokens = [];
+
+        while ($pos < $len && count($tokens) < 6) {
+            // Skip ASCII whitespace (including vertical tab and form feed)
+            while (
+                $pos < $len
+                && (
+                    $buf[$pos] === ' '
+                    || $buf[$pos] === "\t"
+                    || $buf[$pos] === "\n"
+                    || $buf[$pos] === "\r"
+                    || $buf[$pos] === "\v"
+                    || $buf[$pos] === "\f"
+                )
+            ) {
+                $pos++;
+            }
+            if ($pos >= $len) {
+                break;
+            }
+
+            // Line comments (`--` or `#`) terminated by `\r` or `\n`
+            if ($buf[$pos] === '#' || ($buf[$pos] === '-' && ($buf[$pos + 1] ?? '') === '-')) {
+                while ($pos < $len && $buf[$pos] !== "\n" && $buf[$pos] !== "\r") {
+                    $pos++;
+                }
+                continue;
+            }
+
+            // Block or MySQL/MariaDB executable comments (`/* ... */`, `/*! ... */`, `/*M! ... */`)
+            if ($buf[$pos] === '/' && ($buf[$pos + 1] ?? '') === '*') {
+                $end = strpos($buf, '*/', $pos + 2);
+                if ($end === false) {
+                    break;
+                }
+                $is_mysql_exec = ($buf[$pos + 2] ?? '') === '!';
+                $is_mariadb_exec = !$is_mysql_exec
+                    && (($buf[$pos + 2] ?? '') === 'M' || ($buf[$pos + 2] ?? '') === 'm')
+                    && ($buf[$pos + 3] ?? '') === '!';
+                if ($is_mysql_exec || $is_mariadb_exec) {
+                    $hdr_len = $is_mariadb_exec ? 4 : 3;
+                    $inner = substr($buf, $pos + $hdr_len, $end - ($pos + $hdr_len));
+                    $inner = preg_replace('/^\d{5,6}\s*/', '', $inner);
+                    $buf = $inner . ' ' . substr($buf, $end + 2);
+                    $len = strlen($buf);
+                    $pos = 0;
+                    continue;
+                }
+                $pos = $end + 2;
+                continue;
+            }
+
+            // Stop once a quoted string or quoted identifier starts
+            if ($buf[$pos] === '\'' || $buf[$pos] === '"' || $buf[$pos] === '`') {
+                $tokens[] = substr($buf, $pos);
+                $pos = $len;
+                break;
+            }
+
+            // Read bare SQL keyword/token up to whitespace, comment start, quote, or punctuation
+            $start = $pos;
+            while (
+                $pos < $len
+                && $buf[$pos] !== ' ' && $buf[$pos] !== "\t" && $buf[$pos] !== "\n" && $buf[$pos] !== "\r" && $buf[$pos] !== "\v" && $buf[$pos] !== "\f"
+                && $buf[$pos] !== '\'' && $buf[$pos] !== '"' && $buf[$pos] !== '`'
+                && $buf[$pos] !== '#'
+                && !($buf[$pos] === '/' && ($buf[$pos + 1] ?? '') === '*')
+                && !($buf[$pos] === '-' && ($buf[$pos + 1] ?? '') === '-')
+            ) {
+                $pos++;
+            }
+            $tokens[] = substr($buf, $start, $pos - $start);
+        }
+
+        if ($pos < $len) {
+            $tokens[] = ltrim(substr($buf, $pos), " \t\n\r\v\f");
+        }
+
+        return ltrim(implode(' ', $tokens), " \t\n\r\v\f");
     }
 
     /**
