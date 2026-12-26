@@ -761,7 +761,7 @@ class DBTest extends GLPITestCase
             ->setParams([42]);
 
         $result = $db->doQuery($select);
-        $this->assertInstanceOf(\mysqli_result::class, $result);
+        $this->assertInstanceOf(mysqli_result::class, $result);
         $this->assertSame('42', $result->fetch_assoc()['value']);
     }
 
@@ -1376,7 +1376,7 @@ SQL,
             $expected = is_array($expected) ? (object) $expected : $expected;
         }
 
-        $mysqli_result = $this->createMock(\mysqli_result::class);
+        $mysqli_result = $this->createMock(mysqli_result::class);
         $mysqli_method = strtolower(preg_replace('/[A-Z]/', '_$0', $method)); // e.g. fetchArray -> fetch_array
         $mysqli_result->method($mysqli_method)->willReturn($row);
 

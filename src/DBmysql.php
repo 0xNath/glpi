@@ -1990,6 +1990,7 @@ class DBmysql
      */
     public function clearSchemaCache()
     {
+        /** @var CacheInterface|null $GLPI_CACHE */
         global $GLPI_CACHE;
 
         self::$process_schema_epoch++;
@@ -2000,7 +2001,7 @@ class DBmysql
         $this->persistent_table_cache_loaded = false;
         $this->cached_schema_generation = null;
 
-        if ($this->dbdefault !== '' && $GLPI_CACHE instanceof CacheInterface) {
+        if ($this->dbdefault !== '' && $GLPI_CACHE !== null) {
             $GLPI_CACHE->delete($this->getSchemaGenerationCacheKey());
 
             if (DBConnection::isDBReplicaActive()) {
@@ -2033,9 +2034,10 @@ class DBmysql
 
     private function getPersistentSchemaCache(): ?CacheInterface
     {
+        /** @var CacheInterface|null $GLPI_CACHE */
         global $GLPI_CACHE;
 
-        if ($this->cache_disabled || $this->dbdefault === '' || !($GLPI_CACHE instanceof CacheInterface)) {
+        if ($this->cache_disabled || $this->dbdefault === '' || $GLPI_CACHE === null) {
             return null;
         }
 
