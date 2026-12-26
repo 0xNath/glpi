@@ -2857,7 +2857,7 @@ class User extends CommonDBTM implements TreeBrowseInterface
             return $last_db_activity;
         }
 
-        $DB->getVersion();
+        $DB->getVersion(false);
         return time();
     }
 

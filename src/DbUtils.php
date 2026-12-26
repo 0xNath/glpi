@@ -751,13 +751,9 @@ final class DbUtils
         }
 
         try {
-            $result = $DB->doQuery("SHOW INDEX FROM `$table`");
-
-            if ($DB->numrows($result)) {
-                while ($data = $DB->fetchAssoc($result)) {
-                    if ($data["Key_name"] === $field) {
-                        return true;
-                    }
+            foreach ($DB->listIndexes($table) as $data) {
+                if (($data['Key_name'] ?? null) === $field) {
+                    return true;
                 }
             }
         } catch (QueryException) {
@@ -779,12 +775,14 @@ final class DbUtils
         global $DB;
 
         $query = [
+            'SELECT' => ['constraint_name'],
             'FROM'   => 'information_schema.key_column_usage',
             'WHERE'  => [
                 'constraint_schema' => $DB->dbdefault,
                 'table_name'        => $table,
                 'constraint_name'   => $keyname,
             ],
+            'LIMIT'  => 1,
         ];
 
         $iterator = $DB->request($query);

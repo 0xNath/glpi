@@ -247,6 +247,24 @@ class DBmysql
      */
     private array $field_cache = [];
 
+    /**
+     * Cached list of indexes per table.
+     *
+     * @var array<string, list<array<string, mixed>>>
+     * @see self::listIndexes()
+     */
+    private array $index_cache = [];
+
+    /**
+     * Cached database server version string for this connection.
+     */
+    private ?string $server_version = null;
+
+    /**
+     * Active `SESSION group_concat_max_len` configured on the current MySQL connection.
+     */
+    private ?int $session_group_concat_max_len = null;
+
     private int $transaction_level = 0;
 
     /**
@@ -290,6 +308,9 @@ class DBmysql
     public function connect($choice = null)
     {
         $this->connected = false;
+        $this->clearSchemaCache();
+        $this->server_version = null;
+        $this->session_group_concat_max_len = null;
 
         // Do not trigger errors nor throw exceptions at PHP level
         // as we already extract error and log while fetching result.
@@ -916,6 +937,35 @@ class DBmysql
     }
 
     /**
+     * List indexes of a table.
+     *
+     * @param string $table
+     * @param bool   $usecache
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function listIndexes(string $table, bool $usecache = true): array
+    {
+        if (!$this->cache_disabled && $usecache && isset($this->index_cache[$table])) {
+            return $this->index_cache[$table];
+        }
+
+        /** @var mysqli_result $result */
+        $result = $this->doQuery(sprintf('SHOW INDEX FROM %s', self::quoteName($table)));
+        $indexes = [];
+        if ($this->numrows($result) > 0) {
+            while ($data = $this->fetchAssoc($result)) {
+                $indexes[] = $data;
+            }
+        }
+        if (!$this->cache_disabled) {
+            $this->index_cache[$table] = $indexes;
+        }
+
+        return $indexes;
+    }
+
+    /**
      * Get number of affected rows in previous MySQL operation
      *
      * @return int number of affected rows on success, and -1 if the last query failed.
@@ -978,10 +1028,14 @@ class DBmysql
      */
     public function close()
     {
+        $this->server_version = null;
+        $this->session_group_concat_max_len = null;
+        $closed = false;
         if ($this->connected && isset($this->dbh)) {
-            return $this->dbh->close();
+            $closed = $this->dbh->close();
         }
-        return false;
+        $this->connected = false;
+        return $closed;
     }
 
     /**
@@ -1671,16 +1725,35 @@ class DBmysql
     /**
      * Get database raw version
      *
+     * @param bool $usecache
+     *
      * @return string
      */
-    public function getVersion()
+    public function getVersion(bool $usecache = true)
     {
+        if ($usecache && $this->server_version !== null) {
+            return $this->server_version;
+        }
         /** @var mysqli_result $res */
         $res = $this->doQuery('SELECT version()');
         /** @var array<string,mixed> $req */
         $req = $res->fetch_array();
         $raw = $req['version()'];
+        $this->server_version = $raw;
         return $raw;
+    }
+
+    /**
+     * Ensure `SESSION group_concat_max_len` is set to at least `$min_bytes` once per live MySQL session.
+     */
+    public function ensureGroupConcatMaxLen(int $min_bytes): void
+    {
+        if ($this->session_group_concat_max_len !== null && $this->session_group_concat_max_len >= $min_bytes) {
+            return;
+        }
+
+        $this->doQuery(sprintf('SET SESSION group_concat_max_len = %d;', $min_bytes));
+        $this->session_group_concat_max_len = $min_bytes;
     }
 
     /**
@@ -1909,6 +1982,7 @@ class DBmysql
         $this->table_cache = [];
         $this->all_glpi_tables_cached = false;
         $this->field_cache = [];
+        $this->index_cache = [];
     }
 
     /**
@@ -2193,6 +2267,9 @@ class DBmysql
         }
 
         $duration = (microtime(true) - $start_time) * 1000;
+        if ($this->execution_time === true) {
+            $this->execution_time = $duration;
+        }
         $debug_data['time'] = $duration;
         $debug_data['rows'] = (int) $stmt->affected_rows;
         $debug_data['warnings'] = $this->getSQLWarnings($query);
@@ -2430,12 +2507,13 @@ class DBmysql
             return $values;
         }
 
+        $decoder = null;
         foreach ($values as $key => $value) {
             if (!is_string($value)) {
                 continue;
             }
 
-            $decoder = new SanitizedStringsDecoder();
+            $decoder ??= new SanitizedStringsDecoder();
 
             if ($key === 'completename') {
                 $value = $decoder->decodeHtmlSpecialCharsInCompletename($value);

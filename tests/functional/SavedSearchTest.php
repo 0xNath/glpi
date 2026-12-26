@@ -34,9 +34,15 @@
 
 namespace tests\units;
 
+use CronTask;
+use Glpi\DBAL\Parts\Select;
+use Glpi\Debug\Profile;
+use Glpi\Exception\Database\StatementException;
+use Glpi\Search\Provider\SQLProvider;
 use Glpi\Tests\DbTestCase;
 use MassiveAction;
 use SavedSearch;
+use Session;
 use Ticket;
 
 /* Test for inc/savedsearch.class.php */
@@ -468,5 +474,90 @@ class SavedSearchTest extends DbTestCase
             $this->assertFalse((new SavedSearch())->can($other->getID(), $right), "Non-owner right $right");
         }
         $this->assertFalse((new SavedSearch())->can($own->getID(), READNOTE));
+    }
+
+    public function testSavedSearchExecutionTimeAndOncePerConnectionGroupConcat(): void
+    {
+        global $DB;
+
+        $this->login();
+
+        $saved = new SavedSearch();
+        $saved_id = $saved->add([
+            'name'         => 'Telemetry saved search',
+            'type'         => SavedSearch::SEARCH,
+            'itemtype'     => Ticket::class,
+            'users_id'     => Session::getLoginUserID(),
+            'is_private'   => 1,
+            'entities_id'  => 0,
+            'is_recursive' => 1,
+            'url'          => 'front/ticket.php?itemtype=Ticket&is_deleted=0&as_map=0&browse=0&criteria[0][link]=AND&criteria[0][field]=1&criteria[0][searchtype]=contains&criteria[0][value]=test',
+            'do_count'     => SavedSearch::COUNT_YES,
+        ]);
+        $this->assertGreaterThan(0, $saved_id);
+        $this->assertTrue($saved->getFromDB($saved_id));
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = Session::DEBUG_MODE;
+        try {
+            $before = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $data1 = $saved->execute(true);
+            $data2 = $saved->execute(true);
+
+            $this->assertIsFloat($data1['data']['execution_time'], 'SQLProvider execution_time must be a float duration, not bool(true)');
+            $this->assertIsFloat($data2['data']['execution_time']);
+            $this->assertFalse($DB->execution_time, 'SQLProvider::constructData() must restore execution_time = false');
+
+            // Verify SavedSearch::updateExecutionTime() persisted an integer last_execution_time in glpi_savedsearches.
+            $this->assertTrue($saved->getFromDB($saved_id));
+            $this->assertIsInt($saved->fields['last_execution_time']);
+            $this->assertSame((int) round((float) $data2['data']['execution_time']), $saved->fields['last_execution_time']);
+
+            $queries = array_slice(
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before
+            );
+            $group_concat_sets = array_filter(
+                $queries,
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'group_concat_max_len')
+            );
+            $this->assertLessThanOrEqual(1, count($group_concat_sets), 'SET SESSION group_concat_max_len must run at most once per connection');
+
+            // Verify SavedSearch::croncountAll() persists rounded integer last_execution_time without truncation warnings.
+            $this->assertNotFalse($DB->update(
+                SavedSearch::getTable(),
+                [
+                    'last_execution_time' => null,
+                    'last_execution_date' => '2000-01-01 00:00:00',
+                ],
+                ['id' => $saved_id]
+            ));
+            $cron_task = new CronTask();
+            $cron_task->fields = ['lastrun' => '2026-01-15 00:00:00'];
+            $this->assertSame(1, SavedSearch::croncountAll($cron_task));
+            $this->assertTrue($saved->getFromDB($saved_id));
+            $this->assertIsInt($saved->fields['last_execution_time']);
+            $this->assertGreaterThanOrEqual(0, $saved->fields['last_execution_time']);
+            $this->assertNotSame('2000-01-01 00:00:00', $saved->fields['last_execution_date']);
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+
+        // Verify SQLProvider::constructData() restores $DBread->execution_time = false even on StatementException.
+        $bad_data = [
+            'sql' => [
+                'search' => (new Select())->setQuery('SELECT * FROM glpi_nonexistent_table_for_exec_time'),
+            ],
+        ];
+        try {
+            SQLProvider::constructData($bad_data, true);
+            $this->fail('Expected StatementException for invalid SQL in SQLProvider::constructData()');
+        } catch (StatementException) {
+            $this->assertFalse($DB->execution_time, 'execution_time must be restored to false after StatementException');
+        }
     }
 }

@@ -6135,19 +6135,24 @@ final class SQLProvider implements SearchProviderInterface
         Profiler::getInstance()->start('SQLProvider::constructData', Profiler::CATEGORY_SEARCH);
         // Use a ReadOnly connection if available and configured to be used
         $DBread = DBConnection::getReadConnection();
-        $DBread->doQuery("SET SESSION group_concat_max_len = 8194304;");
+        $DBread->ensureGroupConcatMaxLen(8194304);
 
         $DBread->execution_time = true;
-        $stmt = $DBread->prepare($data['sql']['search']->getQuery());
-        $DBread->executeStatement($stmt, $data['sql']['search']->getParams());
+        try {
+            $stmt = $DBread->prepare($data['sql']['search']->getQuery());
+            $DBread->executeStatement($stmt, $data['sql']['search']->getParams());
+            $measured_execution_time = $DBread->execution_time;
+        } finally {
+            $DBread->execution_time = false;
+        }
         $result = $DBread->getStatementResult($stmt);
 
         if ($result) {
-            $data['data']['execution_time'] = $DBread->execution_time;
+            $data['data']['execution_time'] = $measured_execution_time;
             if (isset($data['search']['savedsearches_id'])) {
                 SavedSearch::updateExecutionTime(
                     (int) $data['search']['savedsearches_id'],
-                    (int) $DBread->execution_time
+                    (int) round((float) $measured_execution_time)
                 );
             }
 

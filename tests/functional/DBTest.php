@@ -1339,4 +1339,105 @@ SQL,
         $this->assertSame(count($rows), $query['rows']);
         $this->assertSame(3, $query['rows']);
     }
+
+    public function testPreparedExecutionTimeCachedGetVersionAndListIndexes(): void
+    {
+        $db = new \DB();
+        try {
+            // 1. executeStatement() must record float duration in $db->execution_time when enabled.
+            $db->execution_time = true;
+            iterator_to_array($db->request(['FROM' => 'glpi_configs', 'LIMIT' => 2]));
+            $this->assertIsFloat($db->execution_time, 'Prepared statement execution must update $DB->execution_time to float ms');
+            $this->assertGreaterThanOrEqual(0.0, $db->execution_time);
+            $db->execution_time = false;
+
+            // 2. getVersion() caches per connection while getVersion(false) forces a live query (used by keepDbConnectionAlive).
+            $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+            $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+            try {
+                $v1 = $db->getVersion();
+                $before = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $v2 = $db->getVersion();
+                $this->assertSame($v1, $v2);
+                $this->assertCount(0, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before));
+
+                $before_live = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $v3 = $db->getVersion(false);
+                $this->assertSame($v1, $v3);
+                $this->assertCount(1, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_live));
+
+                // 3. listIndexes() caches SHOW INDEX per table and invalidates on clearSchemaCache().
+                global $DB;
+                $idx1 = $DB->listIndexes('glpi_users_sessions');
+                $this->assertNotEmpty($idx1);
+                $before_idx = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $this->assertTrue((new \DbUtils())->isIndex('glpi_users_sessions', 'login_session_uid'));
+                $this->assertFalse((new \DbUtils())->isIndex('glpi_users_sessions', 'nonexistent_idx'));
+                $idx_queries = array_filter(
+                    array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_idx),
+                    static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'SHOW INDEX')
+                );
+                $this->assertCount(0, $idx_queries, 'isIndex() must reuse cached listIndexes()');
+
+                $DB->clearSchemaCache();
+                $before_clear_idx = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $this->assertNotEmpty($DB->listIndexes('glpi_users_sessions'));
+                $this->assertCount(1, array_filter(
+                    array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_clear_idx),
+                    static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'SHOW INDEX')
+                ));
+
+                // 4. ensureGroupConcatMaxLen() runs once per live session and re-applies if the same DB object reconnects.
+                $before_gc = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $db->ensureGroupConcatMaxLen(8194304);
+                $db->ensureGroupConcatMaxLen(8194304);
+                $this->assertCount(1, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_gc));
+                $db->close();
+                $this->assertFalse($db->connected);
+                $db->connect();
+                $this->assertTrue($db->connected);
+                $before_gc_reconn = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $db->ensureGroupConcatMaxLen(8194304);
+                $this->assertCount(1, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_gc_reconn));
+
+                // 5. DbUtils::isForeignKeyContraint() returns true for existing FK and false for non-existing FK.
+                $suffix    = bin2hex(random_bytes(4));
+                $fk_parent = 'glpi_fk_parent_' . $suffix;
+                $fk_child  = 'glpi_fk_child_' . $suffix;
+                $fk_name   = 'fk_test_' . $suffix;
+                $charset   = \DBConnection::getDefaultCharset();
+                $collation = \DBConnection::getDefaultCollation();
+                $DB->doQuery(sprintf(
+                    'CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=%s COLLATE=%s',
+                    $fk_parent,
+                    $charset,
+                    $collation
+                ));
+                try {
+                    $DB->doQuery(sprintf(
+                        'CREATE TABLE `%s` (`id` INT UNSIGNED NOT NULL PRIMARY KEY, `parents_id` INT UNSIGNED NOT NULL, CONSTRAINT `%s` FOREIGN KEY (`parents_id`) REFERENCES `%s` (`id`)) ENGINE=InnoDB DEFAULT CHARSET=%s COLLATE=%s',
+                        $fk_child,
+                        $fk_name,
+                        $fk_parent,
+                        $charset,
+                        $collation
+                    ));
+                    $dbutils = new \DbUtils();
+                    $this->assertTrue($dbutils->isForeignKeyContraint($fk_child, $fk_name));
+                    $this->assertFalse($dbutils->isForeignKeyContraint($fk_child, 'fk_nonexistent_' . $suffix));
+                } finally {
+                    $DB->doQuery(sprintf('DROP TABLE IF EXISTS `%s`', $fk_child));
+                    $DB->doQuery(sprintf('DROP TABLE IF EXISTS `%s`', $fk_parent));
+                }
+            } finally {
+                if ($prev_mode === null) {
+                    unset($_SESSION['glpi_use_mode']);
+                } else {
+                    $_SESSION['glpi_use_mode'] = $prev_mode;
+                }
+            }
+        } finally {
+            $db->close();
+        }
+    }
 }
