@@ -3135,7 +3135,56 @@ class CommonDBTMTest extends DbTestCase
             $this->assertSame([$s3->getID(), $s1->getID(), $s3->getID()], [$batch[0]->getID(), $batch[1]->getID(), $batch[2]->getID()]);
             $this->assertNotSame($batch[0], $batch[2], 'Duplicate IDs in getByIds() must return distinct cloned instances');
 
-            // 3. getFromIter() on SELECT * must yield distinct instances with 0 extra N+1 getFromDB() queries.
+            // Abstract base classes or classes overriding getById() (e.g. ITIL_ValidationStep) must delegate to static::getById().
+            $val_ticket = $this->createItem(\Ticket::class, [
+                'name'        => 'Validation step ticket',
+                'content'     => 'Validation step ticket',
+                'entities_id' => $root_entity,
+            ]);
+            $val_change = $this->createItem(\Change::class, [
+                'name'        => 'Validation step change',
+                'content'     => 'Validation step change',
+                'entities_id' => $root_entity,
+            ]);
+            $val_step_def = $this->createItem(\ValidationStep::class, [
+                'name'                                => 'ORM Validation Step Def',
+                'minimal_required_validation_percent' => 100,
+            ]);
+            $ticket_vstep = $this->createItem(\TicketValidationStep::class, [
+                'itemtype'                            => \Ticket::class,
+                'items_id'                            => $val_ticket->getID(),
+                'validationsteps_id'                  => $val_step_def->getID(),
+                'minimal_required_validation_percent' => 100,
+            ]);
+            $change_vstep = $this->createItem(\ChangeValidationStep::class, [
+                'itemtype'                            => \Change::class,
+                'items_id'                            => $val_change->getID(),
+                'validationsteps_id'                  => $val_step_def->getID(),
+                'minimal_required_validation_percent' => 50,
+            ]);
+            $resolved_steps = \ITIL_ValidationStep::getByIds([$change_vstep->getID(), $ticket_vstep->getID()]);
+            $this->assertCount(2, $resolved_steps);
+            $this->assertInstanceOf(\ChangeValidationStep::class, $resolved_steps[0]);
+            $this->assertInstanceOf(\TicketValidationStep::class, $resolved_steps[1]);
+            $via_subclass = \TicketValidationStep::getByIds([$change_vstep->getID()]);
+            $this->assertCount(1, $via_subclass);
+            $this->assertInstanceOf(\ChangeValidationStep::class, $via_subclass[0]);
+
+            // 3. getFromIter() on an empty iterator with cold schema cache must execute 0 queries (no SHOW COLUMNS).
+            $empty_iter = $DB->request([
+                'FROM'  => \Supplier::getTable(),
+                'WHERE' => ['id' => -1],
+            ]);
+            $DB->clearSchemaCache();
+            $before_empty_iter = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $this->assertSame([], iterator_to_array(\Supplier::getFromIter($empty_iter), false));
+            $this->assertCount(
+                0,
+                array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_empty_iter),
+                'getFromIter() on an empty iterator must not call listFields() / SHOW COLUMNS'
+            );
+
+            // getFromIter() on SELECT * must yield distinct instances with 0 extra N+1 getFromDB() queries.
             $DB->listFields(\Supplier::getTable()); // warm field metadata first
             $iter = $DB->request([
                 'FROM'  => \Supplier::getTable(),
@@ -3194,6 +3243,95 @@ class CommonDBTMTest extends DbTestCase
                 static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_groups_items')
             );
             $this->assertCount(0, $ugf_queries, 'updateGroupFields() must execute 0 glpi_groups_items queries when group inputs are untouched');
+
+            // 5. assetBusinessRules() must join glpi_groups in 1 query and preserve glpi_groups_users.id ASC order for firstgroupfromuser.
+            $group_non_item = $this->createItem(Group::class, [
+                'name'         => 'Non-item group',
+                'entities_id'  => $root_entity,
+                'is_itemgroup' => 0,
+            ]);
+            $group_low_id = $this->createItem(Group::class, [
+                'name'         => 'Item group low id',
+                'entities_id'  => $root_entity,
+                'is_itemgroup' => 1,
+            ]);
+            $group_high_id = $this->createItem(Group::class, [
+                'name'         => 'Item group high id',
+                'entities_id'  => $root_entity,
+                'is_itemgroup' => 1,
+            ]);
+            $this->assertGreaterThan($group_low_id->getID(), $group_high_id->getID());
+
+            $rule_user = $this->createItem(User::class, ['name' => 'orm_asset_rule_user_' . bin2hex(random_bytes(3))]);
+            // Assign non-itemgroup first, then higher groups_id second, then lower groups_id third.
+            $this->createItem(\Group_User::class, ['users_id' => $rule_user->getID(), 'groups_id' => $group_non_item->getID()]);
+            $this->createItem(\Group_User::class, ['users_id' => $rule_user->getID(), 'groups_id' => $group_high_id->getID()]);
+            $this->createItem(\Group_User::class, ['users_id' => $rule_user->getID(), 'groups_id' => $group_low_id->getID()]);
+
+            $asset_rule = $this->createItem(\RuleAsset::class, [
+                'name'        => 'ORM firstgroupfromuser rule',
+                'entities_id' => $root_entity,
+                'is_active'   => 1,
+                'match'       => \Rule::AND_MATCHING,
+                'condition'   => \RuleAsset::ONADD,
+                'sub_type'    => \RuleAsset::class,
+            ]);
+            $this->createItem(\RuleCriteria::class, [
+                'rules_id'  => $asset_rule->getID(),
+                'criteria'  => '_itemtype',
+                'condition' => \Rule::PATTERN_IS,
+                'pattern'   => Computer::class,
+            ]);
+            $this->createItem(\RuleAction::class, [
+                'rules_id'    => $asset_rule->getID(),
+                'action_type' => 'firstgroupfromuser',
+                'field'       => 'groups_id',
+                'value'       => 1,
+            ]);
+
+            $before_rule_add = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $ruled_pc = $this->createItem(Computer::class, [
+                'name'        => 'Ruled asset PC',
+                'entities_id' => $root_entity,
+                'users_id'    => $rule_user->getID(),
+            ]);
+            $rule_group_queries = array_filter(
+                array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_rule_add),
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_groups_users')
+            );
+            $this->assertCount(1, $rule_group_queries);
+            $this->assertSame([$group_high_id->getID()], $ruled_pc->fields['groups_id']);
+
+            // 6. cleanRelationTable() must batch glpi_items_tickets counts (deleting solo-linked tickets while preserving shared tickets).
+            global $CFG_GLPI;
+            $prev_keep_tickets = $CFG_GLPI['keep_tickets_on_delete'] ?? 1;
+            $CFG_GLPI['keep_tickets_on_delete'] = 0;
+            try {
+                $pc_purge = $this->createItem(Computer::class, ['name' => 'PC to purge', 'entities_id' => $root_entity]);
+                $pc_stay  = $this->createItem(Computer::class, ['name' => 'PC to keep', 'entities_id' => $root_entity]);
+                $t_solo   = $this->createItem(\Ticket::class, ['name' => 'Solo ticket', 'content' => 'Solo', 'entities_id' => $root_entity]);
+                $t_shared = $this->createItem(\Ticket::class, ['name' => 'Shared ticket', 'content' => 'Shared', 'entities_id' => $root_entity]);
+
+                $this->createItem(\Item_Ticket::class, ['itemtype' => Computer::class, 'items_id' => $pc_purge->getID(), 'tickets_id' => $t_solo->getID()]);
+                $this->createItem(\Item_Ticket::class, ['itemtype' => Computer::class, 'items_id' => $pc_purge->getID(), 'tickets_id' => $t_shared->getID()]);
+                $this->createItem(\Item_Ticket::class, ['itemtype' => Computer::class, 'items_id' => $pc_stay->getID(), 'tickets_id' => $t_shared->getID()]);
+
+                $before_purge = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $this->assertTrue($pc_purge->delete(['id' => $pc_purge->getID()], true));
+                $purge_count_queries = array_filter(
+                    array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_purge),
+                    static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_items_tickets')
+                        && str_contains(strtoupper($q['raw_query'] ?? $q['query'] ?? ''), 'COUNT')
+                );
+                $this->assertCount(1, $purge_count_queries, 'cleanRelationTable() must batch ticket link counts in 1 GROUP BY query');
+
+                $this->assertTrue($t_solo->getFromDB($t_solo->getID()));
+                $this->assertSame(1, $t_solo->fields['is_deleted'], 'Solo-linked ticket must be deleted when keep_tickets_on_delete = 0');
+                $this->assertTrue($t_shared->getFromDB($t_shared->getID()));
+                $this->assertSame(0, $t_shared->fields['is_deleted'], 'Shared ticket linked to another item must not be deleted');
+            } finally {
+                $CFG_GLPI['keep_tickets_on_delete'] = $prev_keep_tickets;
+            }
         } finally {
             if ($prev_mode === null) {
                 unset($_SESSION['glpi_use_mode']);

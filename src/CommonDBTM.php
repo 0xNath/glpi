@@ -401,6 +401,7 @@ class CommonDBTM extends CommonGLPI
         if (
             $table !== ''
             && !$iter->isFailed()
+            && $iter->count() > 0
             && (new ReflectionMethod(static::class, 'getFromDB'))->class === self::class
         ) {
             $table_fields = $DB->listFields($table);
@@ -6006,6 +6007,7 @@ class CommonDBTM extends CommonGLPI
                         "$gu_table.users_id"    => $input["users_id"],
                         "$g_table.is_itemgroup" => 1,
                     ],
+                    'ORDER'      => ["$gu_table.id ASC"],
                 ]);
                 $input['_groups_id_of_user']         = array_column(iterator_to_array($groups_it, false), 'groups_id');
                 $input['_locations_id_of_user']      = $user->fields['locations_id'];
@@ -6229,7 +6231,11 @@ class CommonDBTM extends CommonGLPI
             return [];
         }
 
-        if ((new ReflectionMethod(static::class, 'getFromDB'))->class !== self::class) {
+        if (
+            (new ReflectionMethod(static::class, 'getById'))->class !== self::class
+            || (new ReflectionMethod(static::class, 'getFromDB'))->class !== self::class
+            || (new ReflectionClass(static::class))->isAbstract()
+        ) {
             $by_id = [];
             foreach (array_unique($ordered_ids) as $unique_id) {
                 $item = static::getById($unique_id);
