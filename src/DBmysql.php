@@ -2411,6 +2411,11 @@ class DBmysql
         return $config_flags;
     }
 
+    public function mustUnsanitizeData(): bool
+    {
+        return $this->must_unsanitize_data;
+    }
+
     public function setMustUnsanitizeData(bool $must_unsanitize_data): void
     {
         $this->must_unsanitize_data = $must_unsanitize_data;

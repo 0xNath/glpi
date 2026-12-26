@@ -249,15 +249,14 @@ class FrontEndAssetsExtension extends AbstractExtension
 
         $css = '';
 
-        if (\DBConnection::isDbAvailable() && $DB->tableExists(Entity::getTable())) {
+        if (
+            \DBConnection::isDbAvailable()
+            && (\Config::isLegacyConfigurationLoaded() || $DB->tableExists(Entity::getTable()))
+        ) {
             $entity = new Entity();
-            if (isset($_SESSION['glpiactive_entity'])) {
-                // Apply active entity styles
-                $entity->getFromDB(Session::getActiveEntity());
-            } else {
-                // Apply root entity styles
-                $entity->getFromDB('0');
-            }
+            $entity->fields['id'] = isset($_SESSION['glpiactive_entity'])
+                ? (int) Session::getActiveEntity()
+                : 0;
             $css = $entity->getCustomCssTag();
         }
 

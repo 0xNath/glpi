@@ -35,6 +35,7 @@
 namespace tests\units\Glpi\Application\View\Extension;
 
 use Glpi\Application\View\Extension\FrontEndAssetsExtension;
+use Glpi\Debug\Profile;
 use Glpi\Tests\GLPITestCase;
 use Glpi\Toolbox\FrontEnd;
 use org\bovigo\vfs\vfsStream;
@@ -374,6 +375,64 @@ class FrontEndAssetsExtensionTest extends GLPITestCase
             $this->assertStringNotContainsString("i18n.loadJSON(json, 'no_locale_plugin')", $script);
         } finally {
             $prop->setValue(null, $original);
+        }
+    }
+
+    public function testCustomCssUsesCachedEntityConfigWithoutFullEntityFetch(): void
+    {
+        global $DB, $GLPI_CACHE;
+
+        // Warm Entity::getUsedConfig() cache for root entity.
+        \Entity::getUsedConfig('enable_custom_css', 0);
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        $DB->clearSchemaCache();
+        $before = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+
+        try {
+            $ext = new FrontEndAssetsExtension();
+            $this->assertSame('', $ext->customCss());
+
+            $queries = array_slice(
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before
+            );
+            $this->assertCount(0, $queries, 'customCss() must not scan information_schema.tables or SELECT * FROM glpi_entities');
+
+            // Also verify non-empty custom CSS rendering when enable_custom_css = 1.
+            $DB->beginTransaction();
+            try {
+                $this->assertTrue($DB->update(
+                    \Entity::getTable(),
+                    [
+                        'enable_custom_css' => 1,
+                        'custom_css_code'   => 'body { color: #123456; }',
+                    ],
+                    ['id' => 0]
+                ));
+                $GLPI_CACHE->clear();
+                \Entity::getUsedConfig('enable_custom_css', 0);
+                \Entity::getUsedConfig('enable_custom_css', 0, 'custom_css_code');
+
+                $DB->clearSchemaCache();
+                $before_enabled = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $this->assertSame('<style>body { color: #123456; }</style>', $ext->customCss());
+                $enabled_queries = array_slice(
+                    Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                    $before_enabled
+                );
+                $this->assertCount(0, $enabled_queries, 'Enabled customCss() must render cached CSS with 0 SQL queries');
+            } finally {
+                $DB->rollback();
+                $GLPI_CACHE->clear();
+            }
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
         }
     }
 }
