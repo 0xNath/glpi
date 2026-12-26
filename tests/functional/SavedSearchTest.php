@@ -35,7 +35,7 @@
 namespace tests\units;
 
 use CronTask;
-use Glpi\DBAL\QueryExpression;
+use Glpi\DBAL\Parts\Select;
 use Glpi\Debug\Profile;
 use Glpi\Exception\Database\StatementException;
 use Glpi\Search\Provider\SQLProvider;
@@ -550,7 +550,7 @@ class SavedSearchTest extends DbTestCase
         // Verify SQLProvider::constructData() restores $DBread->execution_time = false even on StatementException.
         $bad_data = [
             'sql' => [
-                'search' => new QueryExpression('SELECT * FROM glpi_nonexistent_table_for_exec_time'),
+                'search' => (new Select())->setQuery('SELECT * FROM glpi_nonexistent_table_for_exec_time'),
             ],
         ];
         try {
