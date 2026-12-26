@@ -71,6 +71,7 @@ class RuleCollection extends CommonDBTM
      */
     public bool $can_replay_rules                      = false;
     public ?SingletonRuleList $RuleList = null;
+    private ?SingletonRuleList $bound_singleton_rule_list = null;
     /**
      * Menu type
      *
@@ -288,13 +289,19 @@ class RuleCollection extends CommonDBTM
     {
         global $DB;
 
-        if ($this->RuleList === null) {
+        if ($this->RuleList === null || $this->RuleList === $this->bound_singleton_rule_list) {
+            $filter_context = method_exists($this, 'collectionFilter')
+                ? (string) Session::getActiveTab(static::class)
+                : '';
             $this->RuleList = SingletonRuleList::getInstance(
                 static::getRuleClassName(),
-                $this->entity
+                (int) $this->entity,
+                (int) $condition,
+                $filter_context
             );
+            $this->bound_singleton_rule_list = $this->RuleList;
         }
-        $need = 1 + ($retrieve_criteria ? 2 : 0) + ($retrieve_action ? 4 : 0) + (8 * $condition);
+        $need = 1 + ($retrieve_criteria ? 2 : 0) + ($retrieve_action ? 4 : 0);
 
         // check if load required
         if (($need & $this->RuleList->load) != $need) {
@@ -349,6 +356,9 @@ class RuleCollection extends CommonDBTM
 
                     foreach ($rules as $rule) {
                         $tempRule = $this->getRuleClass();
+                        if ($tempRule === null) {
+                            continue;
+                        }
                         $tempRule->fields = $rule_fields !== null ? array_intersect_key($rule, $rule_fields) : $rule;
                         if ($retrieve_criteria) {
                             $tempRule->criterias = $criterias_by_rule[$rule['id']] ?? [];
@@ -904,6 +914,7 @@ TWIG, $twig_params);
                 'ranking'   => ['>', $ranking],
             ]
         );
+        SingletonRuleList::reset();
         return $result;
     }
 

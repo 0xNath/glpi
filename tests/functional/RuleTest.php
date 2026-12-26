@@ -34,6 +34,7 @@
 
 namespace tests\units;
 
+use Glpi\Debug\Profile;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Tests\DbTestCase;
 use Glpi\Tests\Glpi\ITILTrait;
@@ -84,7 +85,7 @@ class RuleTest extends DbTestCase
         $obj = Rule::getRuleObjectByID($rules_id);
         $this->assertInstanceOf(\RuleDictionnarySoftware::class, $obj);
 
-        $this->assertNull(Rule::getRuleObjectByID(100));
+        $this->assertNull(Rule::getRuleObjectByID((int) $rules_id + 1));
     }
 
     public function testGetConditionsArray()
@@ -1293,7 +1294,7 @@ class RuleTest extends DbTestCase
         $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
         $count_rule_queries = static function (int $offset): int {
             $queries = array_slice(
-                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
                 $offset
             );
             $matched = array_filter(
@@ -1309,7 +1310,7 @@ class RuleTest extends DbTestCase
         };
 
         try {
-            $before = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $collection = new RuleTicketCollection($this->getTestRootEntity(true));
             $collection->getCollectionDatas(1, 1);
 
@@ -1317,7 +1318,7 @@ class RuleTest extends DbTestCase
             $this->assertSame(3, $count_rule_queries($before));
 
             // Empty collection must be cached on first call (0 queries on second call).
-            $before_empty = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_empty = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $empty_collection = new MyRuleTestCollection();
             $empty_collection->getCollectionDatas(1, 1);
             $this->assertSame(1, $count_rule_queries($before_empty));
@@ -1325,6 +1326,257 @@ class RuleTest extends DbTestCase
 
             $empty_collection->getCollectionDatas(1, 1);
             $this->assertSame(1, $count_rule_queries($before_empty));
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
+        }
+    }
+
+    public function testSingletonRuleListConditionIsolationInvalidationAndLazyItilCalendars(): void
+    {
+        $this->login();
+        $root_entity = $this->getTestRootEntity(true);
+
+        $add_builder = new RuleBuilder('Add-only rule', RuleTicket::class);
+        $add_builder->setEntity($root_entity)
+            ->setCondtion(RuleTicket::ONADD)
+            ->addCriteria('name', Rule::PATTERN_CONTAIN, 'onadd_trigger')
+            ->addAction('assign', 'urgency', 4);
+        $add_rule = $this->createRule($add_builder);
+
+        $upd_builder = new RuleBuilder('Update-only rule', RuleTicket::class);
+        $upd_builder->setEntity($root_entity)
+            ->setCondtion(RuleTicket::ONUPDATE)
+            ->addCriteria('name', Rule::PATTERN_CONTAIN, 'onupdate_trigger')
+            ->addAction('assign', 'impact', 4);
+        $this->createRule($upd_builder);
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        $count_matching_queries = static function (int $offset, array $needles): int {
+            $queries = array_slice(
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $offset
+            );
+            $matched = array_filter(
+                $queries,
+                static function (array $q) use ($needles): bool {
+                    $sql = $q['raw_query'] ?? $q['query'] ?? '';
+                    foreach ($needles as $needle) {
+                        if (str_contains($sql, $needle)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            );
+            return count($matched);
+        };
+
+        try {
+            // 1. Alternating ONADD and ONUPDATE on separate RuleTicketCollection instances must cache both
+            //    buckets in SingletonRuleList without thrashing or reloading glpi_rules.
+            $c1 = new RuleTicketCollection($root_entity);
+            $c1->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $c2 = new RuleTicketCollection($root_entity);
+            $c2->getCollectionDatas(true, true, RuleTicket::ONUPDATE);
+
+            $before_alt = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $c3 = new RuleTicketCollection($root_entity);
+            $c3->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $c4 = new RuleTicketCollection($root_entity);
+            $c4->getCollectionDatas(true, true, RuleTicket::ONUPDATE);
+            $this->assertSame(
+                0,
+                $count_matching_queries($before_alt, ['glpi_rules', 'glpi_rulecriterias', 'glpi_ruleactions']),
+                'Alternating ONADD / ONUPDATE rule lookups must hit condition-keyed SingletonRuleList cache'
+            );
+
+            // 2. Updating/creating a rule must invalidate SingletonRuleList immediately.
+            $this->updateItem(RuleTicket::class, $add_rule->getID(), ['name' => 'Add-only rule renamed']);
+            $before_inv = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $c5 = new RuleTicketCollection($root_entity);
+            $c5->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $this->assertGreaterThan(
+                0,
+                $count_matching_queries($before_inv, ['glpi_rules']),
+                'Rule update must invalidate SingletonRuleList'
+            );
+
+            // Legacy 2-argument SingletonRuleList::getInstance($type, $entity) preserves the default condition=0 bucket,
+            // while ->load = 0 reset clears ONADD/ONUPDATE buckets and caller-injected RuleList instances are never overwritten.
+            (new RuleTicketCollection($root_entity))->getCollectionDatas(1, 1, 0);
+            $this->assertSame(7, \SingletonRuleList::getInstance(RuleTicket::class, $root_entity)->load);
+            \SingletonRuleList::getInstance(RuleTicket::class, $root_entity)->load = 0;
+            \SingletonRuleList::getInstance(RuleTicket::class, $root_entity)->list = [];
+            $before_legacy_reset = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $c_legacy = new RuleTicketCollection($root_entity);
+            $c_legacy->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $this->assertGreaterThan(
+                0,
+                $count_matching_queries($before_legacy_reset, ['glpi_rules']),
+                'Legacy 2-arg SingletonRuleList::getInstance()->load = 0 must invalidate condition-scoped buckets'
+            );
+
+            $injected_list = new \SingletonRuleList();
+            $injected_list->load = 7;
+            $injected_list->list = [];
+            $c_injected = new RuleTicketCollection($root_entity);
+            $c_injected->RuleList = $injected_list;
+            $c_injected->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $this->assertSame($injected_list, $c_injected->RuleList, 'Caller-injected RuleList must be preserved');
+
+            // Migration::createRule() bypasses Rule::add() and must invalidate SingletonRuleList.
+            (new RuleTicketCollection($root_entity))->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $migration = new \Migration('11.0.0');
+            $mig_rule_name = 'Migration RuleTicket ' . bin2hex(random_bytes(3));
+            $mig_rule_id = $migration->createRule(
+                [
+                    'name'         => $mig_rule_name,
+                    'entities_id'  => $root_entity,
+                    'is_recursive' => 0,
+                    'sub_type'     => RuleTicket::class,
+                    'match'        => Rule::AND_MATCHING,
+                    'condition'    => RuleTicket::ONADD,
+                    'is_active'    => 1,
+                ],
+                [
+                    [
+                        'criteria'  => 'name',
+                        'condition' => Rule::PATTERN_IS,
+                        'pattern'   => '__never_match_migration_rule__',
+                    ],
+                ],
+                [
+                    [
+                        'action_type' => 'assign',
+                        'field'       => 'urgency',
+                        'value'       => 2,
+                    ],
+                ]
+            );
+            $this->assertGreaterThan(0, $mig_rule_id);
+            $c_after_mig = new RuleTicketCollection($root_entity);
+            $c_after_mig->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $mig_loaded_ids = array_map(static fn($r) => (int) $r->fields['id'], $c_after_mig->RuleList->list);
+            $this->assertContains($mig_rule_id, $mig_loaded_ids, 'Migration::createRule() must invalidate SingletonRuleList');
+
+            // Reparenting an Entity (CommonTreeDropdown::regenerateTreeUnderID()) must invalidate SingletonRuleList
+            // so inherited recursive ancestor rules update immediately.
+            $parent_a = $this->createItem(\Entity::class, ['name' => 'Rule Parent A', 'entities_id' => $root_entity]);
+            $parent_b = $this->createItem(\Entity::class, ['name' => 'Rule Parent B', 'entities_id' => $root_entity]);
+            $child_ent = $this->createItem(\Entity::class, ['name' => 'Rule Child Ent', 'entities_id' => $parent_a->getID()]);
+            $parent_b_rule_builder = new RuleBuilder('Parent B recursive rule', RuleTicket::class);
+            $parent_b_rule_builder->setEntity($parent_b->getID())
+                ->setIsRecursive(true)
+                ->setCondtion(RuleTicket::ONADD)
+                ->addCriteria('name', Rule::PATTERN_IS, '__never_match_parent_b__')
+                ->addAction('assign', 'urgency', 2);
+            $parent_b_rule = $this->createRule($parent_b_rule_builder);
+
+            $c_child_before = new RuleTicketCollection($child_ent->getID());
+            $c_child_before->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $this->assertNotContains(
+                $parent_b_rule->getID(),
+                array_map(static fn($r) => (int) $r->fields['id'], $c_child_before->RuleList->list)
+            );
+
+            $this->updateItem(\Entity::class, $child_ent->getID(), ['entities_id' => $parent_b->getID()]);
+            $c_child_after = new RuleTicketCollection($child_ent->getID());
+            $c_child_after->getCollectionDatas(true, true, RuleTicket::ONADD);
+            $this->assertContains(
+                $parent_b_rule->getID(),
+                array_map(static fn($r) => (int) $r->fields['id'], $c_child_after->RuleList->list),
+                'Entity reparenting must invalidate SingletonRuleList so new ancestor recursive rules apply'
+            );
+
+            // 3. When no rule uses _date_creation_calendars_id, Ticket::add() and Ticket::update() must execute
+            //    0 glpi_calendars / glpi_calendarsegments queries.
+            $before_ticket = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $ticket = new \Ticket();
+            $tickets_id = $ticket->add([
+                'name'        => 'Ticket without calendar rules',
+                'content'     => 'Body',
+                'entities_id' => $root_entity,
+            ]);
+            $this->assertGreaterThan(0, $tickets_id);
+            $this->assertTrue($ticket->update([
+                'id'      => $tickets_id,
+                'content' => 'Updated body without criterion change',
+            ]));
+            $this->assertSame(
+                0,
+                $count_matching_queries($before_ticket, ['glpi_calendars', 'glpi_calendarsegments']),
+                'Ticket add/update must skip calendar queries when no rule uses _date_creation_calendars_id'
+            );
+
+            // 4. When an active rule DOES use _date_creation_calendars_id, calendars are evaluated on add,
+            //    and virtual _date_creation_calendars_id must NOT falsely trigger ONUPDATE rules when unchanged.
+            $default_calendar_id = getItemByTypeName(\Calendar::class, 'Default', true);
+            $cal_upd_builder = new RuleBuilder('Calendar ONUPDATE rule', RuleTicket::class);
+            $cal_upd_builder->setEntity($root_entity)
+                ->setCondtion(RuleTicket::ONUPDATE)
+                ->addCriteria('_date_creation_calendars_id', Rule::PATTERN_IS, $default_calendar_id)
+                ->addAction('assign', 'urgency', 5);
+            $this->createRule($cal_upd_builder);
+
+            // Create ticket during a Monday working hour (10:00) in Default calendar.
+            $work_ticket = new \Ticket();
+            $work_ticket_id = $work_ticket->add([
+                'name'          => 'Working hours ticket',
+                'content'       => 'Initial',
+                'entities_id'   => $root_entity,
+                'date_creation' => '2026-01-05 10:00:00',
+                'urgency'       => 3,
+            ]);
+            $this->assertGreaterThan(0, $work_ticket_id);
+
+            // Updating an unrelated non-criterion field (content) must NOT trigger the ONUPDATE calendar rule!
+            $this->assertTrue($work_ticket->update([
+                'id'      => $work_ticket_id,
+                'content' => 'Only content changed',
+            ]));
+            $this->assertTrue($work_ticket->getFromDB($work_ticket_id));
+            $this->assertSame(3, (int) $work_ticket->fields['urgency'], 'Unchanged virtual _date_creation_calendars_id must not trigger ONUPDATE rules');
+
+            // Updating date_creation to an off-hours timestamp (Sunday 03:00, when $calendars is empty so
+            // _date_creation_calendars_id is omitted from $input) must still mark _date_creation_calendars_id changed on ONUPDATE.
+            $offhours_upd_builder = new RuleBuilder('Off-hours Calendar ONUPDATE rule', RuleTicket::class);
+            $offhours_upd_builder->setEntity($root_entity)
+                ->setCondtion(RuleTicket::ONUPDATE)
+                ->addCriteria('_date_creation_calendars_id', Rule::PATTERN_IS_NOT, $default_calendar_id)
+                ->addAction('assign', 'urgency', 4);
+            $this->createRule($offhours_upd_builder);
+
+            $this->assertTrue($work_ticket->update([
+                'id'            => $work_ticket_id,
+                'date_creation' => '2026-01-04 03:00:00',
+            ]));
+            $this->assertTrue($work_ticket->getFromDB($work_ticket_id));
+            $this->assertSame(4, (int) $work_ticket->fields['urgency'], 'Updating date_creation to off-hours must still trigger ONUPDATE calendar rules');
+
+            // And an ONADD calendar rule during working hours must still evaluate calendars and match accurately.
+            $cal_add_builder = new RuleBuilder('Calendar ONADD rule', RuleTicket::class);
+            $cal_add_builder->setEntity($root_entity)
+                ->setCondtion(RuleTicket::ONADD)
+                ->addCriteria('_date_creation_calendars_id', Rule::PATTERN_IS, $default_calendar_id)
+                ->addAction('assign', 'urgency', 5);
+            $this->createRule($cal_add_builder);
+
+            $onadd_cal_ticket = new \Ticket();
+            $onadd_cal_ticket_id = $onadd_cal_ticket->add([
+                'name'          => 'Working hours ONADD calendar ticket',
+                'content'       => 'Initial',
+                'entities_id'   => $root_entity,
+                'date_creation' => '2026-01-05 10:00:00',
+                'urgency'       => 3,
+            ]);
+            $this->assertGreaterThan(0, $onadd_cal_ticket_id);
+            $this->assertTrue($onadd_cal_ticket->getFromDB($onadd_cal_ticket_id));
+            $this->assertSame(5, (int) $onadd_cal_ticket->fields['urgency']);
         } finally {
             if ($prev_mode === null) {
                 unset($_SESSION['glpi_use_mode']);

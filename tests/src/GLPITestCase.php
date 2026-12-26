@@ -63,12 +63,12 @@ use Item_Devices;
 use Item_DeviceSimcard;
 use Laminas\I18n\Translator\Translator;
 use Log;
-use NotificationEvent;
-use NotificationTarget;
 use Monolog\Level;
 use Monolog\Logger;
 use Monolog\LogRecord;
 use mysqli;
+use NotificationEvent;
+use NotificationTarget;
 use org\bovigo\vfs\vfsStreamWrapper;
 use PHPUnit\Framework\ExpectationFailedException;
 use PHPUnit\Framework\TestCase;
@@ -80,6 +80,7 @@ use ReflectionMethod;
 use ReflectionProperty;
 use SebastianBergmann\Comparator\ComparisonFailure;
 use Session;
+use SingletonRuleList;
 use Software;
 use SoftwareLicense;
 use Throwable;
@@ -557,6 +558,7 @@ class GLPITestCase extends TestCase
         User::clearNicknameCache();
         NotificationTarget::resetTargetCache();
         NotificationEvent::resetEventsCache();
+        SingletonRuleList::reset();
 
         // Reboot assets definitions
         AssetDefinitionManager::unsetInstance();

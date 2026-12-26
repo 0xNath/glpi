@@ -42,28 +42,52 @@ class SingletonRuleList
      */
     public int $load = 0;
 
+    /**
+     * @var array<string, array<int, array<int|string, self>>>
+     */
+    private static array $instances = [];
 
     /**
-     * get a unique instance of a SingletonRuleList for a type of RuleCollection
+     * Get a unique instance of a SingletonRuleList for a type of RuleCollection, entity, condition bitmask,
+     * and optional collection filter context.
      *
-     * @param string $type   type of the Rule listed
-     * @param int    $entity entity ID where the rule Rule is processed
+     * @param string $type           Type of the Rule listed
+     * @param int    $entity         Entity ID where the Rule is processed
+     * @param int    $condition      Rule condition bitmask
+     * @param string $filter_context Optional collectionFilter context (e.g. active session tab)
      *
-     * @return SingletonRuleList unique instance of an object
+     * @return SingletonRuleList
      **/
-    public static function &getInstance($type, $entity)
+    public static function &getInstance($type, $entity, int $condition = 0, string $filter_context = '')
     {
-        //FIXME: can be removed when using phpunit 10 and process-isolation
-        if (defined('TU_USER')) {
-            $o = new self();
-            return $o;
+        $entity_key = (int) $entity;
+
+        // Legacy callers reset a type/entity cache via 2-arg `getInstance($type, $entity)->load = 0`.
+        // Clear any non-default condition/filter buckets so they never remain stale after a legacy reset.
+        if (func_num_args() < 3 && isset(self::$instances[$type][$entity_key])) {
+            foreach (array_keys(self::$instances[$type][$entity_key]) as $existing_key) {
+                if ($existing_key !== 'c0:') {
+                    unset(self::$instances[$type][$entity_key][$existing_key]);
+                }
+            }
         }
 
-        static $instances = [];
-
-        if (!isset($instances[$type][$entity])) {
-            $instances[$type][$entity] = new self();
+        $bucket_key = 'c' . $condition . ':' . $filter_context;
+        if (!isset(self::$instances[$type][$entity_key][$bucket_key])) {
+            self::$instances[$type][$entity_key][$bucket_key] = new self();
         }
-        return $instances[$type][$entity];
+        return self::$instances[$type][$entity_key][$bucket_key];
+    }
+
+    /**
+     * Invalidate cached rule lists (all rule types when `$type === null`).
+     */
+    public static function reset(?string $type = null): void
+    {
+        if ($type === null) {
+            self::$instances = [];
+            return;
+        }
+        unset(self::$instances[$type]);
     }
 }
