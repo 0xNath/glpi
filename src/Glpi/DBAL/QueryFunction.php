@@ -544,7 +544,9 @@ class QueryFunction
             throw new InvalidArgumentException(sprintf('Unsupported SQL TIMESTAMPDIFF unit "%s".', $unit));
         }
 
-        return self::getExpression('TIMESTAMPDIFF', [new QueryExpression($normalized_unit), $expression1, $expression2], $alias);
+        $params = [];
+        $rendered = self::renderArgs([$expression1, $expression2], $params);
+        return new QueryExpression('TIMESTAMPDIFF(' . $normalized_unit . ', ' . implode(', ', $rendered) . ')', $alias, $params);
     }
 
     /**
