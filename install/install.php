@@ -175,13 +175,9 @@ function step3(string $host, string $user, string $password, string $update): vo
 
     mysqli_report(MYSQLI_REPORT_OFF);
 
-    //Check if the port is in url
-    $hostport = explode(":", $host);
-    if (count($hostport) < 2) {
-        $link = new mysqli($hostport[0], $user, $password);
-    } else {
-        $link = new mysqli($hostport[0], $user, $password, '', (int) $hostport[1]);
-    }
+    //Check if the port or socket is in host descriptor
+    $parsed_host = DBmysql::parseHostPortSocket($host);
+    $link = new mysqli($parsed_host['host'], $user, $password, '', $parsed_host['port'], $parsed_host['socket']);
 
     $engine_requirement = null;
     $config_requirement = null;
@@ -284,14 +280,10 @@ function step4(string $databasename, string $newdatabasename): void
         return;
     }
 
-    //Check if the port is in url
-    $hostport = explode(":", $host);
+    //Check if the port or socket is in host descriptor
     mysqli_report(MYSQLI_REPORT_OFF);
-    if (count($hostport) < 2) {
-        $link = new mysqli($hostport[0], $user, $password);
-    } else {
-        $link = new mysqli($hostport[0], $user, $password, '', (int) $hostport[1]);
-    }
+    $parsed_host = DBmysql::parseHostPortSocket($host);
+    $link = new mysqli($parsed_host['host'], $user, $password, '', $parsed_host['port'], $parsed_host['socket']);
 
     $db = new class ($link) extends DBmysql {
         public function __construct(mysqli $dbh)

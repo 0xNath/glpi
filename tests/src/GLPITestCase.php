@@ -44,6 +44,7 @@ use Consumable;
 use ConsumableItem;
 use DateTime;
 use DateTimeImmutable;
+use DBConnection;
 use DBmysql;
 use DCRoom;
 use DeviceSimcard;
@@ -63,12 +64,12 @@ use Item_Devices;
 use Item_DeviceSimcard;
 use Laminas\I18n\Translator\Translator;
 use Log;
-use NotificationEvent;
-use NotificationTarget;
 use Monolog\Level;
 use Monolog\Logger;
 use Monolog\LogRecord;
 use mysqli;
+use NotificationEvent;
+use NotificationTarget;
 use org\bovigo\vfs\vfsStreamWrapper;
 use PHPUnit\Framework\ExpectationFailedException;
 use PHPUnit\Framework\TestCase;
@@ -557,6 +558,7 @@ class GLPITestCase extends TestCase
         User::clearNicknameCache();
         NotificationTarget::resetTargetCache();
         NotificationEvent::resetEventsCache();
+        DBConnection::resetReadConnectionCache();
 
         // Reboot assets definitions
         AssetDefinitionManager::unsetInstance();

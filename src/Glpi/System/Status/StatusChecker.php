@@ -217,7 +217,7 @@ final class StatusChecker
             ];
             // Check replica SQL server connection
             if (DBConnection::isDBReplicaActive()) {
-                $DBReplica = DBConnection::getDBReplicaConf();
+                $DBReplica = DBConnection::getDBReplicaProperties();
                 if (is_array($DBReplica->dbhost)) {
                     $hosts = $DBReplica->dbhost;
                 } else {
