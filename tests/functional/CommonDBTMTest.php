@@ -42,6 +42,7 @@ use Document;
 use Document_Item;
 use Entity;
 use FieldUnicity;
+use Glpi\Debug\Profile;
 use Glpi\Event;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Exception\Http\NotFoundHttpException;
@@ -3091,6 +3092,253 @@ class CommonDBTMTest extends DbTestCase
             $this->assertFalse(\Location::isEntityForwardTo(Document_Item::class));
         } finally {
             $prop->setValue(null, $original_plugins_forward);
+        }
+    }
+
+    public function testOrmSingleQueryHydrationBatchGetByIdsGetFromIterAndAssignableShortCircuit(): void
+    {
+        global $DB;
+
+        $this->login();
+        $root_entity = $this->getTestRootEntity(true);
+
+        $s1 = $this->createItem(\Supplier::class, ['name' => 'ORM Supplier 1', 'entities_id' => $root_entity]);
+        $s2 = $this->createItem(\Supplier::class, ['name' => 'ORM Supplier 2', 'entities_id' => $root_entity]);
+        $s3 = $this->createItem(\Supplier::class, ['name' => 'ORM Supplier 3', 'entities_id' => $root_entity]);
+
+        $prev_mode = $_SESSION['glpi_use_mode'] ?? null;
+        $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
+        try {
+            // 1. getFromDBByCrit() must hydrate in 1 SQL query instead of 2.
+            $before_crit = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $loaded = new \Supplier();
+            $this->assertTrue($loaded->getFromDBByCrit(['name' => 'ORM Supplier 1']));
+            $this->assertSame($s1->getID(), $loaded->getID());
+            $crit_queries = array_slice(
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before_crit
+            );
+            $this->assertCount(1, $crit_queries, 'getFromDBByCrit() must hydrate in 1 SQL query');
+
+            // 2. getByIds() must execute 0 queries on empty input and 1 batch IN (...) query preserving order & distinct clones.
+            $before_empty = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $this->assertSame([], \Supplier::getByIds([]));
+            $this->assertCount(0, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_empty));
+
+            $before_batch = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $batch = \Supplier::getByIds([$s3->getID(), 99999999, $s1->getID(), $s3->getID()]);
+            $batch_queries = array_slice(
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before_batch
+            );
+            $this->assertCount(1, $batch_queries, 'getByIds() must batch fetch in 1 SQL query');
+            $this->assertCount(3, $batch);
+            $this->assertSame([$s3->getID(), $s1->getID(), $s3->getID()], [$batch[0]->getID(), $batch[1]->getID(), $batch[2]->getID()]);
+            $this->assertNotSame($batch[0], $batch[2], 'Duplicate IDs in getByIds() must return distinct cloned instances');
+
+            // Abstract base classes or classes overriding getById() (e.g. ITIL_ValidationStep) must delegate to static::getById().
+            $val_ticket = $this->createItem(\Ticket::class, [
+                'name'        => 'Validation step ticket',
+                'content'     => 'Validation step ticket',
+                'entities_id' => $root_entity,
+            ]);
+            $val_change = $this->createItem(\Change::class, [
+                'name'        => 'Validation step change',
+                'content'     => 'Validation step change',
+                'entities_id' => $root_entity,
+            ]);
+            $val_step_def = $this->createItem(\ValidationStep::class, [
+                'name'                                => 'ORM Validation Step Def',
+                'minimal_required_validation_percent' => 100,
+            ]);
+            $ticket_vstep = $this->createItem(\TicketValidationStep::class, [
+                'itemtype'                            => \Ticket::class,
+                'items_id'                            => $val_ticket->getID(),
+                'validationsteps_id'                  => $val_step_def->getID(),
+                'minimal_required_validation_percent' => 100,
+            ]);
+            $change_vstep = $this->createItem(\ChangeValidationStep::class, [
+                'itemtype'                            => \Change::class,
+                'items_id'                            => $val_change->getID(),
+                'validationsteps_id'                  => $val_step_def->getID(),
+                'minimal_required_validation_percent' => 50,
+            ]);
+            $resolved_steps = \ITIL_ValidationStep::getByIds([$change_vstep->getID(), $ticket_vstep->getID()]);
+            $this->assertCount(2, $resolved_steps);
+            $this->assertInstanceOf(\ChangeValidationStep::class, $resolved_steps[0]);
+            $this->assertInstanceOf(\TicketValidationStep::class, $resolved_steps[1]);
+            $via_subclass = \TicketValidationStep::getByIds([$change_vstep->getID()]);
+            $this->assertCount(1, $via_subclass);
+            $this->assertInstanceOf(\ChangeValidationStep::class, $via_subclass[0]);
+
+            // 3. getFromIter() on an empty iterator with cold schema cache must execute 0 queries (no SHOW COLUMNS).
+            $empty_iter = $DB->request([
+                'FROM'  => \Supplier::getTable(),
+                'WHERE' => ['id' => -1],
+            ]);
+            $DB->clearSchemaCache();
+            $before_empty_iter = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $this->assertSame([], iterator_to_array(\Supplier::getFromIter($empty_iter), false));
+            $this->assertCount(
+                0,
+                array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_empty_iter),
+                'getFromIter() on an empty iterator must not call listFields() / SHOW COLUMNS'
+            );
+
+            // getFromIter() on SELECT * must yield distinct instances with 0 extra N+1 getFromDB() queries.
+            $DB->listFields(\Supplier::getTable()); // warm field metadata first
+            $iter = $DB->request([
+                'FROM'  => \Supplier::getTable(),
+                'WHERE' => ['id' => [$s1->getID(), $s2->getID()]],
+                'ORDER' => 'id ASC',
+            ]);
+            $before_iter = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $iter_items = iterator_to_array(\Supplier::getFromIter($iter), false);
+            $iter_queries = array_slice(
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                $before_iter
+            );
+            $this->assertCount(2, $iter_items);
+            $this->assertNotSame($iter_items[0], $iter_items[1], 'getFromIter() must yield a distinct instance per row');
+            $this->assertSame([$s1->getID(), $s2->getID()], [$iter_items[0]->getID(), $iter_items[1]->getID()]);
+            $this->assertCount(0, $iter_queries, 'getFromIter() on SELECT * must not execute N+1 getFromDB() queries');
+
+            // And getFromIter() on a LEFT JOIN with colliding column names (`name`) must fall back safely to getFromDB()
+            // instead of letting the joined entity `name` overwrite the supplier `name`.
+            $join_iter = $DB->request([
+                'SELECT'    => [\Supplier::getTable() . '.*', Entity::getTable() . '.name'],
+                'FROM'      => \Supplier::getTable(),
+                'LEFT JOIN' => [
+                    Entity::getTable() => [
+                        'ON' => [
+                            \Supplier::getTable() => 'entities_id',
+                            Entity::getTable()   => 'id',
+                        ],
+                    ],
+                ],
+                'WHERE'     => [\Supplier::getTable() . '.id' => $s1->getID()],
+            ]);
+            $joined_items = iterator_to_array(\Supplier::getFromIter($join_iter), false);
+            $this->assertCount(1, $joined_items);
+            $this->assertSame('ORM Supplier 1', $joined_items[0]->fields['name']);
+
+            // 4. AssignableItem::updateGroupFields() must execute 0 glpi_groups_items queries when group inputs are absent.
+            $before_add = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $comp = new Computer();
+            $comp_id = $comp->add(['name' => 'Assignable group short-circuit PC', 'entities_id' => $root_entity]);
+            $this->assertGreaterThan(0, $comp_id);
+            $this->assertSame([], $comp->fields['groups_id']);
+            $this->assertSame([], $comp->fields['groups_id_tech']);
+            $add_group_queries = array_filter(
+                array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_add),
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_groups_items')
+            );
+            // addToDB() runs post_getFromDB() once (1 query), while post_addItem() -> updateGroupFields() must add 0 extra queries (1 total instead of 3).
+            $this->assertCount(1, $add_group_queries, 'Computer::add() without group inputs must skip the 2 redundant updateGroupFields() queries');
+
+            $before_ugf = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $comp->input = ['id' => $comp_id, 'name' => 'Assignable group short-circuit PC v2'];
+            $comp->updateGroupFields();
+            $ugf_queries = array_filter(
+                array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_ugf),
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_groups_items')
+            );
+            $this->assertCount(0, $ugf_queries, 'updateGroupFields() must execute 0 glpi_groups_items queries when group inputs are untouched');
+
+            // 5. assetBusinessRules() must join glpi_groups in 1 query and preserve glpi_groups_users.id ASC order for firstgroupfromuser.
+            $group_non_item = $this->createItem(Group::class, [
+                'name'         => 'Non-item group',
+                'entities_id'  => $root_entity,
+                'is_itemgroup' => 0,
+            ]);
+            $group_low_id = $this->createItem(Group::class, [
+                'name'         => 'Item group low id',
+                'entities_id'  => $root_entity,
+                'is_itemgroup' => 1,
+            ]);
+            $group_high_id = $this->createItem(Group::class, [
+                'name'         => 'Item group high id',
+                'entities_id'  => $root_entity,
+                'is_itemgroup' => 1,
+            ]);
+            $this->assertGreaterThan($group_low_id->getID(), $group_high_id->getID());
+
+            $rule_user = $this->createItem(User::class, ['name' => 'orm_asset_rule_user_' . bin2hex(random_bytes(3))]);
+            // Assign non-itemgroup first, then higher groups_id second, then lower groups_id third.
+            $this->createItem(\Group_User::class, ['users_id' => $rule_user->getID(), 'groups_id' => $group_non_item->getID()]);
+            $this->createItem(\Group_User::class, ['users_id' => $rule_user->getID(), 'groups_id' => $group_high_id->getID()]);
+            $this->createItem(\Group_User::class, ['users_id' => $rule_user->getID(), 'groups_id' => $group_low_id->getID()]);
+
+            $asset_rule = $this->createItem(\RuleAsset::class, [
+                'name'        => 'ORM firstgroupfromuser rule',
+                'entities_id' => $root_entity,
+                'is_active'   => 1,
+                'match'       => \Rule::AND_MATCHING,
+                'condition'   => \RuleAsset::ONADD,
+                'sub_type'    => \RuleAsset::class,
+            ]);
+            $this->createItem(\RuleCriteria::class, [
+                'rules_id'  => $asset_rule->getID(),
+                'criteria'  => '_itemtype',
+                'condition' => \Rule::PATTERN_IS,
+                'pattern'   => Computer::class,
+            ]);
+            $this->createItem(\RuleAction::class, [
+                'rules_id'    => $asset_rule->getID(),
+                'action_type' => 'firstgroupfromuser',
+                'field'       => 'groups_id',
+                'value'       => 1,
+            ]);
+
+            $before_rule_add = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $ruled_pc = $this->createItem(Computer::class, [
+                'name'        => 'Ruled asset PC',
+                'entities_id' => $root_entity,
+                'users_id'    => $rule_user->getID(),
+            ]);
+            $rule_group_queries = array_filter(
+                array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_rule_add),
+                static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_groups_users')
+            );
+            $this->assertCount(1, $rule_group_queries);
+            $this->assertSame([$group_high_id->getID()], $ruled_pc->fields['groups_id']);
+
+            // 6. cleanRelationTable() must batch glpi_items_tickets counts (deleting solo-linked tickets while preserving shared tickets).
+            global $CFG_GLPI;
+            $prev_keep_tickets = $CFG_GLPI['keep_tickets_on_delete'] ?? 1;
+            $CFG_GLPI['keep_tickets_on_delete'] = 0;
+            try {
+                $pc_purge = $this->createItem(Computer::class, ['name' => 'PC to purge', 'entities_id' => $root_entity]);
+                $pc_stay  = $this->createItem(Computer::class, ['name' => 'PC to keep', 'entities_id' => $root_entity]);
+                $t_solo   = $this->createItem(\Ticket::class, ['name' => 'Solo ticket', 'content' => 'Solo', 'entities_id' => $root_entity]);
+                $t_shared = $this->createItem(\Ticket::class, ['name' => 'Shared ticket', 'content' => 'Shared', 'entities_id' => $root_entity]);
+
+                $this->createItem(\Item_Ticket::class, ['itemtype' => Computer::class, 'items_id' => $pc_purge->getID(), 'tickets_id' => $t_solo->getID()]);
+                $this->createItem(\Item_Ticket::class, ['itemtype' => Computer::class, 'items_id' => $pc_purge->getID(), 'tickets_id' => $t_shared->getID()]);
+                $this->createItem(\Item_Ticket::class, ['itemtype' => Computer::class, 'items_id' => $pc_stay->getID(), 'tickets_id' => $t_shared->getID()]);
+
+                $before_purge = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $this->assertTrue($pc_purge->delete(['id' => $pc_purge->getID()], true));
+                $purge_count_queries = array_filter(
+                    array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_purge),
+                    static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_items_tickets')
+                        && str_contains(strtoupper($q['raw_query'] ?? $q['query'] ?? ''), 'COUNT')
+                );
+                $this->assertCount(1, $purge_count_queries, 'cleanRelationTable() must batch ticket link counts in 1 GROUP BY query');
+
+                $this->assertTrue($t_solo->getFromDB($t_solo->getID()));
+                $this->assertSame(1, $t_solo->fields['is_deleted'], 'Solo-linked ticket must be deleted when keep_tickets_on_delete = 0');
+                $this->assertTrue($t_shared->getFromDB($t_shared->getID()));
+                $this->assertSame(0, $t_shared->fields['is_deleted'], 'Shared ticket linked to another item must not be deleted');
+            } finally {
+                $CFG_GLPI['keep_tickets_on_delete'] = $prev_keep_tickets;
+            }
+        } finally {
+            if ($prev_mode === null) {
+                unset($_SESSION['glpi_use_mode']);
+            } else {
+                $_SESSION['glpi_use_mode'] = $prev_mode;
+            }
         }
     }
 }

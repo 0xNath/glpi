@@ -409,7 +409,7 @@ class ComputerTest extends DbTestCase
         $this->assertSame('_test_pc01', $comp->getField('name'));
 
         $this->expectExceptionMessage(
-            '`Computer::getFromDBByCrit()` expects to get one result, 9 found in query "SELECT `id` FROM `glpi_computers` WHERE `name` LIKE ?"'
+            '`Computer::getFromDBByCrit()` expects to get one result, 9 found in query "SELECT * FROM `glpi_computers` WHERE `name` LIKE ?"'
         );
         $comp->getFromDBByCrit(['name' => ['LIKE', '_test%']]);
     }
