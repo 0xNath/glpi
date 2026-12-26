@@ -34,6 +34,7 @@
 
 namespace tests\units;
 
+use DBmysql;
 use Glpi\DBAL\Parts\Select;
 use Glpi\DBAL\QueryExpression;
 use Glpi\DBAL\QueryParam;
@@ -41,9 +42,12 @@ use Glpi\DBAL\QuerySubQuery;
 use Glpi\Debug\Profile;
 use Glpi\Exception\Database\StatementException;
 use Glpi\Tests\GLPITestCase;
+use mysqli;
+use mysqli_result;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\LogLevel;
+use ReflectionProperty;
 
 /* Test for inc/dbmysql.class.php */
 
@@ -615,7 +619,7 @@ class DBTest extends GLPITestCase
         };
 
         try {
-            $read_status = static function (\DBmysql $conn, string $var): int {
+            $read_status = static function (DBmysql $conn, string $var): int {
                 $res = $conn->doQuery(sprintf("SHOW SESSION STATUS LIKE '%s'", $var));
                 return (int) ($res->fetch_assoc()['Value'] ?? 0);
             };
@@ -644,6 +648,10 @@ class DBTest extends GLPITestCase
                 $db->setTimezone('Europe/Paris');
                 $this->assertSame($before_set + 1, $read_status($db, 'Com_set_option'));
 
+                // Backward-compatible PHP timezone identifiers (e.g. 'GMT') must also synchronize PHP default timezone.
+                $db->setTimezone('GMT');
+                $this->assertSame('GMT', date_default_timezone_get());
+
                 $db->setTimezone('UTC');
                 $this->assertSame('UTC', date_default_timezone_get());
                 $db->setTimezone('Invalid/NonExistent_Zone');
@@ -653,6 +661,51 @@ class DBTest extends GLPITestCase
             }
         } finally {
             $db->close();
+        }
+
+        // When the combined SET SESSION (collation + sql_mode + time_zone) returns false (e.g. errno 1298),
+        // connect() must re-apply collation + sql_mode without time_zone and still populate $_SESSION['glpi_currenttime'].
+        unset($_SESSION['glpi_currenttime']);
+        $fallback_dbh = new class extends mysqli {
+            /** @var list<string> */
+            public array $set_queries = [];
+
+            public function query(string $query, int $result_mode = MYSQLI_STORE_RESULT): mysqli_result|bool
+            {
+                if (str_starts_with($query, 'SET SESSION ')) {
+                    $this->set_queries[] = $query;
+                    if (str_contains($query, 'time_zone')) {
+                        return false;
+                    }
+                }
+                return parent::query($query, $result_mode);
+            }
+        };
+        $fallback_db = new class ($fallback_dbh) extends \DB {
+            public $use_timezones = true;
+            public $use_utf8mb4 = true;
+
+            public function __construct(private mysqli $custom_dbh)
+            {
+                parent::__construct();
+            }
+
+            protected function createMysqli(): mysqli
+            {
+                return $this->custom_dbh;
+            }
+        };
+        try {
+            $this->assertCount(2, $fallback_dbh->set_queries);
+            $this->assertStringContainsString('time_zone', $fallback_dbh->set_queries[0]);
+            $this->assertStringNotContainsString('time_zone', $fallback_dbh->set_queries[1]);
+            $this->assertNotEmpty($_SESSION['glpi_currenttime'] ?? null);
+            $this->assertNull((new ReflectionProperty(DBmysql::class, 'current_timezone'))->getValue($fallback_db));
+            $fallback_vars = $fallback_db->doQuery('SELECT @@session.collation_connection AS coll, @@session.sql_mode AS mode')->fetch_assoc();
+            $this->assertSame('utf8mb4_unicode_ci', $fallback_vars['coll']);
+            $this->assertStringNotContainsString('ONLY_FULL_GROUP_BY', $fallback_vars['mode']);
+        } finally {
+            $fallback_db->close();
         }
     }
 

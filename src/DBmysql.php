@@ -297,7 +297,7 @@ class DBmysql
         // as we already extract error and log while fetching result.
         mysqli_report(MYSQLI_REPORT_OFF);
 
-        $this->dbh = @new mysqli();
+        $this->dbh = $this->createMysqli();
         // `ssl_set()` alone only enables SSL when at least one of its parameters is set,
         // `MYSQLI_CLIENT_SSL` must be passed to `real_connect()` to enforce it.
         $flags = 0;
@@ -355,6 +355,7 @@ class DBmysql
                     // MySQL SET is atomic: if timezone tables are not loaded yet (errno 1298),
                     // re-apply collation and sql_mode without time_zone so ONLY_FULL_GROUP_BY is still removed.
                     $this->dbh->query($base_session_set);
+                    $_SESSION['glpi_currenttime'] = date('Y-m-d H:i:s');
                 }
             } else {
                 $this->dbh->query($base_session_set);
@@ -362,6 +363,14 @@ class DBmysql
 
             $this->connected = true;
         }
+    }
+
+    /**
+     * Instantiate the underlying mysqli handle.
+     */
+    protected function createMysqli(): mysqli
+    {
+        return @new mysqli();
     }
 
     /**
@@ -1865,8 +1874,12 @@ class DBmysql
     {
         //setup timezone
         if ($this->use_timezones) {
+            /** @var array<string, true>|null $valid_php_tz */
+            static $valid_php_tz = null;
+            $valid_php_tz ??= array_fill_keys(DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true);
+
             if ($this->current_timezone === $timezone) {
-                if (in_array($timezone, DateTimeZone::listIdentifiers(), true)) {
+                if (isset($valid_php_tz[$timezone]) && date_default_timezone_get() !== $timezone) {
                     date_default_timezone_set($timezone);
                 }
                 $_SESSION['glpi_currenttime'] = date("Y-m-d H:i:s");
@@ -1874,7 +1887,7 @@ class DBmysql
             }
             if ($this->dbh->query(sprintf("SET SESSION time_zone = %s", $this->quote($timezone))) !== false) {
                 $this->current_timezone = $timezone;
-                if (in_array($timezone, DateTimeZone::listIdentifiers(), true)) {
+                if (isset($valid_php_tz[$timezone]) && date_default_timezone_get() !== $timezone) {
                     date_default_timezone_set($timezone);
                 }
                 $_SESSION['glpi_currenttime'] = date("Y-m-d H:i:s");
