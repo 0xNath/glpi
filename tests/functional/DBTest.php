@@ -185,7 +185,7 @@ class DBTest extends GLPITestCase
     #[DataProvider('nameProvider')]
     public function testQuoteName($raw, $quoted)
     {
-        $this->assertSame($quoted, \DBmysql::quoteName($raw));
+        $this->assertSame($quoted, DBmysql::quoteName($raw));
     }
 
     public static function dataValue()
@@ -209,7 +209,7 @@ class DBTest extends GLPITestCase
     #[DataProvider('dataValue')]
     public function testQuoteValue($raw, $expected)
     {
-        $this->assertSame($expected, \DBmysql::quoteValue($raw));
+        $this->assertSame($expected, DBmysql::quoteValue($raw));
     }
 
     public static function dataInterpolateParams(): iterable
@@ -369,7 +369,7 @@ class DBTest extends GLPITestCase
                 [],
             ], [
                 'table', [
-                    'field'  => new QueryExpression(\DBmysql::quoteName('field') . ' + 1'),
+                    'field'  => new QueryExpression(DBmysql::quoteName('field') . ' + 1'),
                 ], [
                     'id'  => [1, 2],
                 ],
@@ -378,7 +378,7 @@ class DBTest extends GLPITestCase
                 [1, 2],
             ], [
                 'table', [
-                    'field'  => new QueryExpression(\DBmysql::quoteName('field') . ' + 1'),
+                    'field'  => new QueryExpression(DBmysql::quoteName('field') . ' + 1'),
                 ], [
                     'id'  => [1, 2],
                 ],
@@ -596,7 +596,7 @@ class DBTest extends GLPITestCase
             ->setParams([42]);
 
         $result = $db->doQuery($select);
-        $this->assertInstanceOf(\mysqli_result::class, $result);
+        $this->assertInstanceOf(mysqli_result::class, $result);
         $this->assertSame('42', $result->fetch_assoc()['value']);
     }
 
@@ -1309,7 +1309,7 @@ SQL,
             $expected = is_array($expected) ? (object) $expected : $expected;
         }
 
-        $mysqli_result = $this->createMock(\mysqli_result::class);
+        $mysqli_result = $this->createMock(mysqli_result::class);
         $mysqli_method = strtolower(preg_replace('/[A-Z]/', '_$0', $method)); // e.g. fetchArray -> fetch_array
         $mysqli_result->method($mysqli_method)->willReturn($row);
 
