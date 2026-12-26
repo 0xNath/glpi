@@ -1991,8 +1991,6 @@ class DBmysql
     public function clearSchemaCache()
     {
         global $GLPI_CACHE;
-        /** @var CacheInterface|null $cache */
-        $cache = $GLPI_CACHE;
 
         self::$process_schema_epoch++;
         $this->instance_schema_epoch = self::$process_schema_epoch;
@@ -2002,8 +2000,9 @@ class DBmysql
         $this->persistent_table_cache_loaded = false;
         $this->cached_schema_generation = null;
 
-        if ($this->dbdefault !== '' && $cache !== null) {
-            $cache->delete($this->getSchemaGenerationCacheKey());
+        // @phpstan-ignore instanceof.alwaysTrue
+        if ($this->dbdefault !== '' && $GLPI_CACHE instanceof CacheInterface) {
+            $GLPI_CACHE->delete($this->getSchemaGenerationCacheKey());
 
             if (DBConnection::isDBReplicaActive()) {
                 include_once(GLPI_CONFIG_DIR . '/' . DBConnection::DBREPLICA_FILE);
@@ -2014,7 +2013,7 @@ class DBmysql
                         if ($test_token !== false && $test_token !== '' && $test_token > 1) {
                             $replica->dbdefault = $replica->dbdefault . '_' . $test_token;
                         }
-                        $cache->delete($replica->getSchemaGenerationCacheKey());
+                        $GLPI_CACHE->delete($replica->getSchemaGenerationCacheKey());
                     }
                 }
             }
@@ -2036,14 +2035,13 @@ class DBmysql
     private function getPersistentSchemaCache(): ?CacheInterface
     {
         global $GLPI_CACHE;
-        /** @var CacheInterface|null $cache */
-        $cache = $GLPI_CACHE;
 
-        if ($this->cache_disabled || $this->dbdefault === '' || $cache === null) {
+        // @phpstan-ignore instanceof.alwaysTrue
+        if ($this->cache_disabled || $this->dbdefault === '' || !($GLPI_CACHE instanceof CacheInterface)) {
             return null;
         }
 
-        return $cache;
+        return $GLPI_CACHE;
     }
 
     private function getPersistentSchemaScopeHash(): string
