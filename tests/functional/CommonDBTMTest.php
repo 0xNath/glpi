@@ -42,6 +42,7 @@ use Document;
 use Document_Item;
 use Entity;
 use FieldUnicity;
+use Glpi\Debug\Profile;
 use Glpi\Event;
 use Glpi\Exception\Http\AccessDeniedHttpException;
 use Glpi\Exception\Http\NotFoundHttpException;
@@ -3109,25 +3110,25 @@ class CommonDBTMTest extends DbTestCase
         $_SESSION['glpi_use_mode'] = \Session::DEBUG_MODE;
         try {
             // 1. getFromDBByCrit() must hydrate in 1 SQL query instead of 2.
-            $before_crit = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_crit = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $loaded = new \Supplier();
             $this->assertTrue($loaded->getFromDBByCrit(['name' => 'ORM Supplier 1']));
             $this->assertSame($s1->getID(), $loaded->getID());
             $crit_queries = array_slice(
-                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
                 $before_crit
             );
             $this->assertCount(1, $crit_queries, 'getFromDBByCrit() must hydrate in 1 SQL query');
 
             // 2. getByIds() must execute 0 queries on empty input and 1 batch IN (...) query preserving order & distinct clones.
-            $before_empty = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_empty = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $this->assertSame([], \Supplier::getByIds([]));
-            $this->assertCount(0, array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_empty));
+            $this->assertCount(0, array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_empty));
 
-            $before_batch = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_batch = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $batch = \Supplier::getByIds([$s3->getID(), 99999999, $s1->getID(), $s3->getID()]);
             $batch_queries = array_slice(
-                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
                 $before_batch
             );
             $this->assertCount(1, $batch_queries, 'getByIds() must batch fetch in 1 SQL query');
@@ -3176,11 +3177,11 @@ class CommonDBTMTest extends DbTestCase
                 'WHERE' => ['id' => -1],
             ]);
             $DB->clearSchemaCache();
-            $before_empty_iter = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_empty_iter = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $this->assertSame([], iterator_to_array(\Supplier::getFromIter($empty_iter), false));
             $this->assertCount(
                 0,
-                array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_empty_iter),
+                array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_empty_iter),
                 'getFromIter() on an empty iterator must not call listFields() / SHOW COLUMNS'
             );
 
@@ -3191,10 +3192,10 @@ class CommonDBTMTest extends DbTestCase
                 'WHERE' => ['id' => [$s1->getID(), $s2->getID()]],
                 'ORDER' => 'id ASC',
             ]);
-            $before_iter = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_iter = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $iter_items = iterator_to_array(\Supplier::getFromIter($iter), false);
             $iter_queries = array_slice(
-                \Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
+                Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [],
                 $before_iter
             );
             $this->assertCount(2, $iter_items);
@@ -3205,13 +3206,13 @@ class CommonDBTMTest extends DbTestCase
             // And getFromIter() on a LEFT JOIN with colliding column names (`name`) must fall back safely to getFromDB()
             // instead of letting the joined entity `name` overwrite the supplier `name`.
             $join_iter = $DB->request([
-                'SELECT'    => [\Supplier::getTable() . '.*', \Entity::getTable() . '.name'],
+                'SELECT'    => [\Supplier::getTable() . '.*', Entity::getTable() . '.name'],
                 'FROM'      => \Supplier::getTable(),
                 'LEFT JOIN' => [
-                    \Entity::getTable() => [
+                    Entity::getTable() => [
                         'ON' => [
                             \Supplier::getTable() => 'entities_id',
-                            \Entity::getTable()   => 'id',
+                            Entity::getTable()   => 'id',
                         ],
                     ],
                 ],
@@ -3222,24 +3223,24 @@ class CommonDBTMTest extends DbTestCase
             $this->assertSame('ORM Supplier 1', $joined_items[0]->fields['name']);
 
             // 4. AssignableItem::updateGroupFields() must execute 0 glpi_groups_items queries when group inputs are absent.
-            $before_add = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
-            $comp = new \Computer();
+            $before_add = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $comp = new Computer();
             $comp_id = $comp->add(['name' => 'Assignable group short-circuit PC', 'entities_id' => $root_entity]);
             $this->assertGreaterThan(0, $comp_id);
             $this->assertSame([], $comp->fields['groups_id']);
             $this->assertSame([], $comp->fields['groups_id_tech']);
             $add_group_queries = array_filter(
-                array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_add),
+                array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_add),
                 static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_groups_items')
             );
             // addToDB() runs post_getFromDB() once (1 query), while post_addItem() -> updateGroupFields() must add 0 extra queries (1 total instead of 3).
             $this->assertCount(1, $add_group_queries, 'Computer::add() without group inputs must skip the 2 redundant updateGroupFields() queries');
 
-            $before_ugf = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_ugf = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $comp->input = ['id' => $comp_id, 'name' => 'Assignable group short-circuit PC v2'];
             $comp->updateGroupFields();
             $ugf_queries = array_filter(
-                array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_ugf),
+                array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_ugf),
                 static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_groups_items')
             );
             $this->assertCount(0, $ugf_queries, 'updateGroupFields() must execute 0 glpi_groups_items queries when group inputs are untouched');
@@ -3289,14 +3290,14 @@ class CommonDBTMTest extends DbTestCase
                 'value'       => 1,
             ]);
 
-            $before_rule_add = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+            $before_rule_add = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
             $ruled_pc = $this->createItem(Computer::class, [
                 'name'        => 'Ruled asset PC',
                 'entities_id' => $root_entity,
                 'users_id'    => $rule_user->getID(),
             ]);
             $rule_group_queries = array_filter(
-                array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_rule_add),
+                array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_rule_add),
                 static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_groups_users')
             );
             $this->assertCount(1, $rule_group_queries);
@@ -3316,10 +3317,10 @@ class CommonDBTMTest extends DbTestCase
                 $this->createItem(\Item_Ticket::class, ['itemtype' => Computer::class, 'items_id' => $pc_purge->getID(), 'tickets_id' => $t_shared->getID()]);
                 $this->createItem(\Item_Ticket::class, ['itemtype' => Computer::class, 'items_id' => $pc_stay->getID(), 'tickets_id' => $t_shared->getID()]);
 
-                $before_purge = count(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
+                $before_purge = count(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? []);
                 $this->assertTrue($pc_purge->delete(['id' => $pc_purge->getID()], true));
                 $purge_count_queries = array_filter(
-                    array_slice(\Glpi\Debug\Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_purge),
+                    array_slice(Profile::getCurrent()->getDebugInfo()['sql']['queries'] ?? [], $before_purge),
                     static fn(array $q): bool => str_contains($q['raw_query'] ?? $q['query'] ?? '', 'glpi_items_tickets')
                         && str_contains(strtoupper($q['raw_query'] ?? $q['query'] ?? ''), 'COUNT')
                 );
