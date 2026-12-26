@@ -34,16 +34,21 @@
 
 namespace tests\units;
 
+use DBmysql;
 use Glpi\DBAL\Parts\Select;
 use Glpi\DBAL\QueryExpression;
 use Glpi\DBAL\QueryParam;
 use Glpi\DBAL\QuerySubQuery;
 use Glpi\Debug\Profile;
+use Glpi\Exception\Database\QueryException;
 use Glpi\Exception\Database\StatementException;
 use Glpi\Tests\GLPITestCase;
+use mysqli;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\LogLevel;
+use ReflectionProperty;
+use RuntimeException;
 
 /* Test for inc/dbmysql.class.php */
 
@@ -1032,11 +1037,17 @@ SQL,
             $this->assertTrue($released);
             $this->assertFalse($db->releaseLock($long_lock));
 
+            // Multi-byte UTF-8 lock name straddling byte offset 31 must truncate on a UTF-8 character boundary.
+            $utf8_pad = str_repeat('a', max(0, 30 - strlen($db->dbdefault . '.')));
+            $utf8_lock = $utf8_pad . 'é' . str_repeat('🔒', 16);
+            $formatted_utf8 = $this->callPrivateMethod($db, 'formatLockName', $utf8_lock);
+            $this->assertLessThanOrEqual(64, strlen($formatted_utf8));
+            $this->assertTrue(mb_check_encoding($formatted_utf8, 'UTF-8'));
+            $this->assertTrue($db->getLock($utf8_lock));
+            $this->assertTrue($db->releaseLock($utf8_lock));
+
             // 2. Comment-prefixed DDL and MySQL/MariaDB executable-comment DDL inside a transaction must be blocked,
             //    including via prepare() and executeStatement() on pre-prepared statements, while TEMPORARY TABLE is allowed.
-            $pre_tx_ddl_stmt = $db->prepare('SELECT 1');
-            $pre_tx_ddl_stmt->close();
-
             $db->beginTransaction();
             $tmp_table = 'glpi_tx_tmp_' . bin2hex(random_bytes(4));
             $db->doQuery(sprintf('CREATE TEMPORARY TABLE `%s` (`id` INT UNSIGNED NOT NULL)', $tmp_table));
@@ -1050,11 +1061,14 @@ SQL,
                 "/*!50000 TRUNCATE TABLE `glpi_nonexistent_ddl_tx` */",
                 "/*M!100100 TRUNCATE TABLE `glpi_nonexistent_ddl_tx` */",
                 "DROP/*inline comment*/TABLE IF EXISTS `glpi_nonexistent_ddl_tx`",
+                "\x0CDROP TABLE IF EXISTS `glpi_nonexistent_ddl_tx`",
+                "\vDROP TABLE IF EXISTS `glpi_nonexistent_ddl_tx`",
+                "DROP\x0CTABLE IF EXISTS `glpi_nonexistent_ddl_tx`",
             ] as $commented_ddl) {
                 try {
                     $db->doQuery($commented_ddl);
                     $this->fail('Expected RuntimeException for comment-prefixed DDL inside transaction: ' . $commented_ddl);
-                } catch (\RuntimeException $e) {
+                } catch (RuntimeException $e) {
                     $this->assertStringContainsString('DDL statement executed inside a transaction', $e->getMessage());
                 }
             }
@@ -1062,7 +1076,7 @@ SQL,
             try {
                 $db->prepare('/* via prepare */ TRUNCATE TABLE `glpi_nonexistent_ddl_tx`');
                 $this->fail('Expected RuntimeException for DDL via prepare() inside transaction');
-            } catch (\RuntimeException $e) {
+            } catch (RuntimeException $e) {
                 $this->assertStringContainsString('DDL statement executed inside a transaction', $e->getMessage());
             }
 
@@ -1073,25 +1087,39 @@ SQL,
             try {
                 $db->executeStatement($pre_prepared);
                 $this->fail('Expected RuntimeException for pre-prepared DDL executed via executeStatement() inside transaction');
-            } catch (\RuntimeException $e) {
+            } catch (RuntimeException $e) {
                 $this->assertStringContainsString('DDL statement executed inside a transaction', $e->getMessage());
             } finally {
                 @$pre_prepared->close();
             }
 
-            // 3. If a nested savepoint was implicitly destroyed on the server, rollBack() must still decrement
-            //    transaction_level so outer cleanup can recover cleanly instead of wedging transaction_level > 0.
+            // 3. If a nested savepoint was implicitly destroyed on the server, rollBack() and commit() must still
+            //    decrement transaction_level so outer cleanup can recover cleanly instead of wedging transaction_level > 0.
             $db->beginTransaction(); // savepoint_0 (level = 2)
-            $ref_dbh = new \ReflectionProperty(\DBmysql::class, 'dbh');
-            /** @var \mysqli $raw_dbh */
+            $ref_dbh = new ReflectionProperty(DBmysql::class, 'dbh');
+            /** @var mysqli $raw_dbh */
             $raw_dbh = $ref_dbh->getValue($db);
             $raw_dbh->commit(); // Implicitly destroys savepoint_0 on server
             try {
                 $db->rollBack();
                 $this->fail('Expected QueryException when rolling back destroyed savepoint');
-            } catch (\Glpi\Exception\Database\QueryException $e) {
+            } catch (QueryException $e) {
                 $this->assertStringContainsString('SAVEPOINT', $e->getMessage());
             }
+            // Level must have decremented from 2 -> 1, so outer rollBack() brings it back to 0 cleanly.
+            $db->rollBack();
+            $this->assertFalse($this->callPrivateMethod($db, 'isInTransaction'));
+
+            $db->beginTransaction(); // level = 1
+            $db->beginTransaction(); // savepoint_0 (level = 2)
+            $raw_dbh->commit(); // Implicitly destroys savepoint_0 on server
+            try {
+                $db->commit();
+                $this->fail('Expected RuntimeException when committing destroyed savepoint');
+            } catch (RuntimeException $e) {
+                $this->assertSame('Failed to commit transaction.', $e->getMessage());
+            }
+            $this->hasPhpLogRecordThatContains('An error occurred during DB transaction commit.', LogLevel::ERROR);
             // Level must have decremented from 2 -> 1, so outer rollBack() brings it back to 0 cleanly.
             $db->rollBack();
             $this->assertFalse($this->callPrivateMethod($db, 'isInTransaction'));

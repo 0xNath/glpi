@@ -1149,13 +1149,17 @@ class DBmysql
     }
 
     /**
-     * Format a database-scoped lock name bounded to MySQL's 64-character `GET_LOCK` limit.
+     * Format a database-scoped lock name bounded to at most 64 valid UTF-8 bytes
+     * (within MySQL's 64-character `GET_LOCK` limit) without splitting multi-byte characters.
      */
     private function formatLockName(string $name): string
     {
         $fullname = $this->dbdefault . '.' . $name;
         if (strlen($fullname) > 64) {
-            return substr($fullname, 0, 31) . ':' . substr(hash('sha256', $fullname), 0, 32);
+            $prefix = mb_check_encoding($fullname, 'UTF-8')
+                ? mb_strcut($fullname, 0, 31, 'UTF-8')
+                : substr(hash('sha256', 'prefix:' . $fullname), 0, 31);
+            return $prefix . ':' . substr(hash('sha256', $fullname), 0, 32);
         }
 
         return $fullname;
@@ -1769,6 +1773,9 @@ class DBmysql
         if ($success) {
             $this->transaction_level++;
         } else {
+            if (in_array($this->dbh->errno, [2006, 2013], true)) {
+                $this->transaction_level = 0;
+            }
             throw new RuntimeException("Failed to start transaction.");
         }
     }
@@ -1794,10 +1801,9 @@ class DBmysql
         if ($success) {
             $this->transaction_level--;
         } else {
-            if (
-                ($this->isInNestedTransaction() && $this->dbh->errno === 1305)
-                || (!$this->isInNestedTransaction() && in_array($this->dbh->errno, [2006, 2013], true))
-            ) {
+            if (in_array($this->dbh->errno, [2006, 2013], true)) {
+                $this->transaction_level = 0;
+            } elseif ($this->isInNestedTransaction() && $this->dbh->errno === 1305) {
                 $this->transaction_level--;
             }
             $exception = new RuntimeException("Failed to commit transaction.");
@@ -1850,7 +1856,11 @@ class DBmysql
             try {
                 $this->doQuery("ROLLBACK TO $savepoint");
             } finally {
-                $this->transaction_level--;
+                if (in_array($this->dbh->errno, [2006, 2013], true)) {
+                    $this->transaction_level = 0;
+                } else {
+                    $this->transaction_level--;
+                }
             }
         }
     }
@@ -2421,8 +2431,18 @@ class DBmysql
         $tokens = [];
 
         while ($pos < $len && count($tokens) < 6) {
-            // Skip ASCII whitespace
-            while ($pos < $len && ($buf[$pos] === ' ' || $buf[$pos] === "\t" || $buf[$pos] === "\n" || $buf[$pos] === "\r")) {
+            // Skip ASCII whitespace (including vertical tab and form feed)
+            while (
+                $pos < $len
+                && (
+                    $buf[$pos] === ' '
+                    || $buf[$pos] === "\t"
+                    || $buf[$pos] === "\n"
+                    || $buf[$pos] === "\r"
+                    || $buf[$pos] === "\v"
+                    || $buf[$pos] === "\f"
+                )
+            ) {
                 $pos++;
             }
             if ($pos >= $len) {
@@ -2471,7 +2491,7 @@ class DBmysql
             $start = $pos;
             while (
                 $pos < $len
-                && $buf[$pos] !== ' ' && $buf[$pos] !== "\t" && $buf[$pos] !== "\n" && $buf[$pos] !== "\r"
+                && $buf[$pos] !== ' ' && $buf[$pos] !== "\t" && $buf[$pos] !== "\n" && $buf[$pos] !== "\r" && $buf[$pos] !== "\v" && $buf[$pos] !== "\f"
                 && $buf[$pos] !== '\'' && $buf[$pos] !== '"' && $buf[$pos] !== '`'
                 && $buf[$pos] !== '#'
                 && !($buf[$pos] === '/' && ($buf[$pos + 1] ?? '') === '*')
@@ -2483,10 +2503,10 @@ class DBmysql
         }
 
         if ($pos < $len) {
-            $tokens[] = ltrim(substr($buf, $pos));
+            $tokens[] = ltrim(substr($buf, $pos), " \t\n\r\v\f");
         }
 
-        return ltrim(implode(' ', $tokens));
+        return ltrim(implode(' ', $tokens), " \t\n\r\v\f");
     }
 
     /**
